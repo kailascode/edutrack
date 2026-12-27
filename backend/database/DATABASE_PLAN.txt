@@ -1,0 +1,53 @@
+﻿EDUTRACK - DATABASE PLAN
+
+Collections:
+
+1. users
+   - userId
+   - name
+   - email
+   - role
+   - classId
+
+2. classes
+   - className
+   - department
+   - semester
+
+3. attendance
+   - studentId
+   - classId
+   - date
+   - status
+   - markedBy
+
+4. timetables
+   - classId
+   - subject
+   - teacherId
+   - day
+   - startTime
+   - endTime
+
+5. materials
+   - title
+   - description
+   - fileId
+   - uploadedBy
+   - classId
+
+6. assignments
+   - title
+   - description
+   - deadline
+   - classId
+   - teacherId
+
+7. notices
+   - title
+   - message
+   - createdBy
+   - targetRole
+   - createdAt
+
+These are planned collections, not yet created in Appwrite.

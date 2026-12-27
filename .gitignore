@@ -1,0 +1,29 @@
+# Dependencies
+**/node_modules/
+
+# Build output
+**/dist/
+**/build/
+
+# Flutter generated files
+**/.dart_tool/
+**/.flutter-plugins
+**/.flutter-plugins-dependencies
+
+# IDE files
+.idea/
+.vscode/
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+**/key.properties
+**/local.properties
+**/*.jks
+**/*.keystore
+
+# Logs and temporary files
+*.log
+*.tmp
+*.bak
