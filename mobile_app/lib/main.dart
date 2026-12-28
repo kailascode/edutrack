@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'staff_workspace.dart';
 import 'admin_workspace.dart';
 
@@ -300,6 +301,26 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   void openPage(String page) {
     setState(() => active = page);
+  }
+
+  Future<void> _handleDashboardBack() async {
+    if (!mounted) return;
+    if (active != 'Dashboard') {
+      setState(() { active = 'Dashboard'; bottomIndex = 0; });
+      return;
+    }
+    final shouldExit = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Exit EduTrack?'),
+        content: const Text('Do you want to close the app? Cancel to stay signed in.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('Exit')),
+        ],
+      ),
+    );
+    if (shouldExit == true) await SystemNavigator.pop();
   }
 
   void logout() {
@@ -1601,7 +1622,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
         ? (active == 'Dashboard' ? 'EduTrack' : active)
         : (active == 'Dashboard' ? '${widget.role} Dashboard' : active);
 
-    return Scaffold(
+    return PopScope<Object?>(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop) _handleDashboardBack();
+      },
+      child: Scaffold(
       drawer: isStudent
           ? null
           : Drawer(
@@ -1710,6 +1736,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
               ],
             )
           : null,
+      ),
     );
   }
 }
