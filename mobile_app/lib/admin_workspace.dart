@@ -161,6 +161,23 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
     });
   }
 
+  Future<void> _handleSystemBack() async {
+    if (!mounted) return;
+    if (_isNested) { _goBack(); return; }
+    final shouldExit = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Exit EduTrack?'),
+        content: const Text('Do you want to close the app? Cancel to stay signed in.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('Exit')),
+        ],
+      ),
+    );
+    if (shouldExit == true) await SystemNavigator.pop();
+  }
+
   Future<bool> _confirmPassword(String action) async {
     final c = TextEditingController();
     final ok = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
@@ -651,7 +668,12 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
   @override
   Widget build(BuildContext context) {
     final title = _batch != null ? '$_department · $_batch' : _section != null ? '$_department · $_section' : _department != null ? _department! : _page;
-    return Scaffold(
+    return PopScope<Object?>(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop) _handleSystemBack();
+      },
+      child: Scaffold(
       backgroundColor: adminBg,
       appBar: AppBar(leading: _isNested ? IconButton(onPressed: _goBack, icon: const Icon(Icons.arrow_back)) : null, title: Text(title, style: const TextStyle(fontWeight: FontWeight.bold)), backgroundColor: Colors.white, foregroundColor: adminText, elevation: 0),
       body: SafeArea(child: SingleChildScrollView(padding: const EdgeInsets.all(16), child: _content())),
@@ -660,6 +682,7 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
         NavigationDestination(icon: Icon(Icons.notifications_outlined), selectedIcon: Icon(Icons.notifications), label: 'Notifications'),
         NavigationDestination(icon: Icon(Icons.settings_outlined), selectedIcon: Icon(Icons.settings), label: 'Settings'),
       ]),
+      ),
     );
   }
 }
