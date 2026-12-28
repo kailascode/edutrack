@@ -153,7 +153,6 @@ function Login({ onLogin }) {
           <button className="primary full-width" type="submit">Sign In</button>
         </form>
         <p className="muted small-text">Frontend preview: connect authentication to your backend before deployment.</p>
-        <p style={{ margin: "22px 0 0", color: "#9AA3B5", fontSize: "11px", letterSpacing: "1.1px", fontWeight: 500 }}>Kailas</p>
       </div>
     </div>
   );
