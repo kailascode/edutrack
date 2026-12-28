@@ -997,11 +997,20 @@ class _AssignmentsPageState extends State<_AssignmentsPage> {
                     item.title,
                     style: const TextStyle(fontWeight: FontWeight.bold),
                   ),
-                  subtitle: Text(
-                    'Class ${item.className}\nDue: ${widget.date(item.deadline)}\n'
-                    'Reminder: ${item.reminderDays} days before\n${item.description}',
+                  subtitle: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Class ${item.className}\nDue: ${widget.date(item.deadline)}\n'
+                        'Reminder: ${item.reminderDays} days before\n${item.description}',
+                      ),
+                      if (item.attachments.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        _attachmentList(item.attachments),
+                      ],
+                    ],
                   ),
-                  isThreeLine: true,
+                  isThreeLine: false,
                   trailing: _selectionMode
                       ? null
                       : IconButton(
@@ -1024,6 +1033,7 @@ class _AssignmentsPageState extends State<_AssignmentsPage> {
     final description = TextEditingController();
     DateTime deadline = DateTime.now().add(const Duration(days: 7));
     int reminderDays = 3;
+    final attachments = <PlatformFile>[];
 
     final result = await showDialog<_Assignment>(
       context: context,
@@ -1073,6 +1083,30 @@ class _AssignmentsPageState extends State<_AssignmentsPage> {
                     if (v != null) setDialogState(() => reminderDays = v);
                   },
                 ),
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: () async {
+                      final files = await _pickFiles();
+                      if (files.isEmpty) return;
+                      setDialogState(() {
+                        for (final file in files) {
+                          if (!attachments.any((f) => f.name == file.name)) {
+                            attachments.add(file);
+                          }
+                        }
+                      });
+                    },
+                    icon: const Icon(Icons.attach_file),
+                    label: const Text('Attach Media / Files'),
+                  ),
+                ),
+                _attachmentList(
+                  attachments,
+                  onRemove: (file) =>
+                      setDialogState(() => attachments.remove(file)),
+                ),
               ],
             ),
           ),
@@ -1095,6 +1129,7 @@ class _AssignmentsPageState extends State<_AssignmentsPage> {
                     className: _selectedClass!,
                     deadline: deadline,
                     reminderDays: reminderDays,
+                    attachments: List.of(attachments),
                   ),
                 );
               },
@@ -2602,6 +2637,7 @@ class _Assignment {
   final String className;
   final DateTime deadline;
   final int reminderDays;
+  final List<PlatformFile> attachments;
 
   _Assignment({
     required this.title,
@@ -2609,6 +2645,7 @@ class _Assignment {
     required this.className,
     required this.deadline,
     required this.reminderDays,
+    this.attachments = const [],
   });
 }
 
