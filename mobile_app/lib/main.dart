@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-
 import 'staff_workspace.dart';
 import 'admin_workspace.dart';
 
@@ -40,10 +39,6 @@ class EduTrackApp extends StatelessWidget {
   }
 }
 
-// -----------------------------------------------------------------------------
-// LOGIN
-// -----------------------------------------------------------------------------
-
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
 
@@ -53,61 +48,57 @@ class LoginScreen extends StatefulWidget {
 
 class _LoginScreenState extends State<LoginScreen> {
   String role = 'Student';
-
   final userController = TextEditingController();
   final passwordController = TextEditingController();
 
   void login() {
-    final userId = userController.text.trim();
-    final password = passwordController.text;
-
-    if (userId.isEmpty || password.isEmpty) {
+    if (userController.text.trim().isEmpty ||
+        passwordController.text.trim().isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Please enter User ID and Password.')),
       );
       return;
     }
-
     Navigator.pushReplacement(
       context,
       MaterialPageRoute(
-        builder: (_) {
-          // ADMIN LOGIN
-          if (role == 'Admin') {
-            return AdminWorkspaceScreen(
-              adminId: userId,
-              initialPassword: password,
-              onLogout: () {
-                rootNavigatorKey.currentState?.pushAndRemoveUntil(
-                  MaterialPageRoute<void>(builder: (_) => const LoginScreen()),
-                  (route) => false,
-                );
-              },
-            );
-          }
 
-          // STAFF LOGIN
-          if (role == 'Staff') {
-            return StaffWorkspaceScreen(
-              staffId: userId,
-              initialPassword: password,
-              onPasswordChanged: (newPassword) {},
-              onLogout: () {
-                rootNavigatorKey.currentState?.pushAndRemoveUntil(
-                  MaterialPageRoute<void>(builder: (_) => const LoginScreen()),
-                  (route) => false,
-                );
-              },
-            );
-          }
+builder: (_) {
+  if (role == 'Admin') {
+    return AdminWorkspaceScreen(
+      adminId: userController.text.trim(),
+      initialPassword: passwordController.text,
+      onLogout: () {
+        rootNavigatorKey.currentState?.pushAndRemoveUntil(
+          MaterialPageRoute<void>(
+            builder: (_) => const LoginScreen(),
+          ),
+          (route) => false,
+        );
+      },
+    );
+  }
 
-          // STUDENT LOGIN
-          return DashboardScreen(
-            role: 'Student',
-            studentId: userId,
-            studentPassword: password,
-          );
-        },
+  if (role == 'Staff') {
+    return StaffWorkspaceScreen(
+      staffId: userController.text.trim(),
+      initialPassword: passwordController.text,
+      onPasswordChanged: (newPassword) {},
+      onLogout: () {
+        rootNavigatorKey.currentState?.pushAndRemoveUntil(
+          MaterialPageRoute<void>(
+            builder: (_) => const LoginScreen(),
+          ),
+          (route) => false,
+        );
+      },
+    );
+  }
+
+  return DashboardScreen(role: role);
+},
+
+       
       ),
     );
   }
@@ -132,7 +123,6 @@ class _LoginScreenState extends State<LoginScreen> {
                 children: [
                   const Icon(Icons.school, size: 75, color: primaryColor),
                   const SizedBox(height: 15),
-
                   const Text(
                     'EduTrack',
                     style: TextStyle(
@@ -141,33 +131,19 @@ class _LoginScreenState extends State<LoginScreen> {
                       color: primaryColor,
                     ),
                   ),
-
                   const Text('Smart Academic Management System'),
-
                   const SizedBox(height: 40),
-
                   DropdownButtonFormField<String>(
                     initialValue: role,
                     decoration: const InputDecoration(labelText: 'Login as'),
                     items: ['Student', 'Staff', 'Admin']
-                        .map(
-                          (r) => DropdownMenuItem<String>(
-                            value: r,
-                            child: Text(r),
-                          ),
-                        )
+                        .map((r) => DropdownMenuItem(value: r, child: Text(r)))
                         .toList(),
-                    onChanged: (value) {
-                      if (value != null) {
-                        setState(() {
-                          role = value;
-                        });
-                      }
+                    onChanged: (v) {
+                      if (v != null) setState(() => role = v);
                     },
                   ),
-
                   const SizedBox(height: 18),
-
                   TextField(
                     controller: userController,
                     decoration: const InputDecoration(
@@ -175,9 +151,7 @@ class _LoginScreenState extends State<LoginScreen> {
                       prefixIcon: Icon(Icons.person_outline),
                     ),
                   ),
-
                   const SizedBox(height: 15),
-
                   TextField(
                     controller: passwordController,
                     obscureText: true,
@@ -185,11 +159,8 @@ class _LoginScreenState extends State<LoginScreen> {
                       labelText: 'Password',
                       prefixIcon: Icon(Icons.lock_outline),
                     ),
-                    onSubmitted: (_) => login(),
                   ),
-
                   const SizedBox(height: 25),
-
                   SizedBox(
                     width: double.infinity,
                     height: 52,
@@ -198,9 +169,7 @@ class _LoginScreenState extends State<LoginScreen> {
                       child: const Text('Sign In'),
                     ),
                   ),
-
                   const SizedBox(height: 15),
-
                   const Text(
                     'Academic management made simpler.',
                     style: TextStyle(color: Colors.blueGrey, fontSize: 12),
@@ -215,19 +184,9 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 }
 
-// -----------------------------------------------------------------------------
-// SHARED MODELS AND MODULES
-// -----------------------------------------------------------------------------
-
 class StudentRecord {
   final int id;
-  final String name;
-  final String roll;
-  final String email;
-  final String phone;
-  final String parentPhone;
-  final String department;
-  final String batch;
+  final String name, roll, email, phone, parentPhone, department, batch;
 
   const StudentRecord({
     required this.id,
@@ -242,10 +201,8 @@ class StudentRecord {
 }
 
 class ModuleItem {
-  final String name;
-  final String description;
+  final String name, description;
   final IconData icon;
-
   const ModuleItem(this.name, this.description, this.icon);
 }
 
@@ -286,21 +243,9 @@ const studentModules = [
   ModuleItem('AI Assistant', 'Get academic assistance', Icons.smart_toy),
 ];
 
-// -----------------------------------------------------------------------------
-// DASHBOARD
-// -----------------------------------------------------------------------------
-
 class DashboardScreen extends StatefulWidget {
   final String role;
-  final String studentId;
-  final String studentPassword;
-
-  const DashboardScreen({
-    super.key,
-    required this.role,
-    this.studentId = '',
-    this.studentPassword = '',
-  });
+  const DashboardScreen({super.key, required this.role});
 
   @override
   State<DashboardScreen> createState() => _DashboardScreenState();
@@ -309,15 +254,8 @@ class DashboardScreen extends StatefulWidget {
 class _DashboardScreenState extends State<DashboardScreen> {
   String active = 'Dashboard';
   int bottomIndex = 0;
-
   DateTime? selectedAttendanceDate;
   DateTime? submittedAttendanceDate;
-
-  late String currentStudentPassword;
-
-  final List<Map<String, dynamic>> studentNotices = [];
-  final List<Map<String, dynamic>> studentNotifications = [];
-  final List<Map<String, dynamic>> studentMaterials = [];
 
   final List<StudentRecord> students = [
     const StudentRecord(
@@ -353,12 +291,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
   ];
 
   bool get isStudent => widget.role == 'Student';
-
-  @override
-  void initState() {
-    super.initState();
-    currentStudentPassword = widget.studentPassword;
-  }
 
   List<ModuleItem> get modules {
     if (widget.role == 'Admin') return adminModules;
@@ -421,12 +353,22 @@ class _DashboardScreenState extends State<DashboardScreen> {
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: const Color(0xFFFFE0B2)),
       ),
-      child: const Row(
+      child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(Icons.notifications_active, color: Color(0xFFB76A00), size: 35),
-          SizedBox(width: 12),
-          Expanded(
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFFE4BC),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: const Icon(
+              Icons.notifications_active,
+              color: Color(0xFFB76A00),
+            ),
+          ),
+          const SizedBox(width: 12),
+          const Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -650,56 +592,223 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  // ---------------------------------------------------------------------------
-  // STUDENT ATTENDANCE
-  // ---------------------------------------------------------------------------
+  // UPDATED STUDENT ATTENDANCE PAGE
 
   Widget attendancePage() {
+    final today = DateTime.now();
+
+    String formatDate(DateTime date) {
+      return '${date.day.toString().padLeft(2, '0')}/'
+          '${date.month.toString().padLeft(2, '0')}/'
+          '${date.year}';
+    }
+
+    Widget statusBadge(String label, Color color) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.10),
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 7,
+              height: 7,
+              decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+            ),
+            const SizedBox(width: 6),
+            Text(
+              label,
+              style: TextStyle(
+                color: color,
+                fontSize: 11,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    Widget emptyCard({
+      required IconData icon,
+      required String title,
+      required String message,
+    }) {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 25),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: const Color(0xFFEDF0F6)),
+        ),
+        child: Column(
+          children: [
+            Container(
+              width: 58,
+              height: 58,
+              decoration: BoxDecoration(
+                color: const Color(0xFFEEF1FF),
+                borderRadius: BorderRadius.circular(18),
+              ),
+              child: Icon(icon, color: primaryColor, size: 30),
+            ),
+            const SizedBox(height: 14),
+            Text(
+              title,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.bold,
+                color: textColor,
+              ),
+            ),
+            const SizedBox(height: 7),
+            Text(
+              message,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: Colors.blueGrey,
+                fontSize: 12,
+                height: 1.5,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        sectionTitle('My Attendance', subtitle: 'Your attendance overview'),
+        sectionTitle(
+          'My Attendance',
+          subtitle: 'Track your attendance and class participation',
+        ),
         const SizedBox(height: 20),
-        sectionTitle("Today's Attendance"),
-        const SizedBox(height: 12),
-        Card(
-          color: Colors.white,
-          child: Padding(
-            padding: const EdgeInsets.all(18),
-            child: Column(
-              children: [
-                const Icon(Icons.calendar_today, size: 35, color: primaryColor),
-                const SizedBox(height: 10),
-                Text(
-                  '${DateTime.now().day}/${DateTime.now().month}/${DateTime.now().year}',
-                  style: const TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 17,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                const Text(
-                  'No attendance records available for today.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: Colors.blueGrey),
-                ),
-              ],
+
+        // TODAY'S ATTENDANCE
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(
+              colors: [Color(0xFF3449A5), Color(0xFF6579D5)],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
             ),
+            borderRadius: BorderRadius.circular(20),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Row(
+                children: [
+                  Icon(Icons.calendar_today, color: Colors.white, size: 19),
+                  SizedBox(width: 9),
+                  Text(
+                    "TODAY'S ATTENDANCE",
+                    style: TextStyle(
+                      color: Colors.white70,
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                      letterSpacing: 1,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 15),
+              Text(
+                formatDate(today),
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 25,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 9,
+                ),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.15),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.info_outline, color: Colors.white, size: 17),
+                    SizedBox(width: 8),
+                    Text(
+                      'Attendance not marked yet',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
         ),
-        const SizedBox(height: 24),
+
+        const SizedBox(height: 25),
+
+        // STATUS LEGEND
+        sectionTitle(
+          'Attendance Status',
+          subtitle: 'Understand your daily attendance records',
+        ),
+        const SizedBox(height: 12),
+        Container(
+          padding: const EdgeInsets.all(15),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: const Color(0xFFEDF0F6)),
+          ),
+          child: Wrap(
+            spacing: 12,
+            runSpacing: 12,
+            children: [
+              statusBadge('Present', const Color(0xFF168B55)),
+              statusBadge('Absent', const Color(0xFFD94343)),
+              statusBadge('Not Marked', Colors.blueGrey),
+            ],
+          ),
+        ),
+
+        const SizedBox(height: 25),
+
+        // DATE SEARCH
         sectionTitle(
           'Search Attendance',
-          subtitle: 'Find attendance for a particular date',
+          subtitle: 'View your attendance for a particular date',
         ),
         const SizedBox(height: 12),
         InkWell(
+          borderRadius: BorderRadius.circular(15),
           onTap: () async {
             final date = await showDatePicker(
               context: context,
-              initialDate: selectedAttendanceDate ?? DateTime.now(),
+              initialDate: selectedAttendanceDate ?? today,
               firstDate: DateTime(2020),
-              lastDate: DateTime.now(),
+              lastDate: today,
+              builder: (context, child) {
+                return Theme(
+                  data: Theme.of(context).copyWith(
+                    colorScheme: ColorScheme.fromSeed(seedColor: primaryColor),
+                  ),
+                  child: child!,
+                );
+              },
             );
 
             if (date != null && mounted) {
@@ -710,24 +819,34 @@ class _DashboardScreenState extends State<DashboardScreen> {
             }
           },
           child: Container(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 17),
             decoration: BoxDecoration(
               color: Colors.white,
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(15),
               border: Border.all(color: const Color(0xFFDFE4F0)),
             ),
             child: Row(
               children: [
-                const Icon(Icons.calendar_month, color: primaryColor),
+                const Icon(
+                  Icons.calendar_month_outlined,
+                  color: primaryColor,
+                  size: 23,
+                ),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Text(
                     selectedAttendanceDate == null
-                        ? 'Select date'
-                        : '${selectedAttendanceDate!.day}/${selectedAttendanceDate!.month}/${selectedAttendanceDate!.year}',
+                        ? 'Choose attendance date'
+                        : formatDate(selectedAttendanceDate!),
+                    style: TextStyle(
+                      color: selectedAttendanceDate == null
+                          ? Colors.blueGrey
+                          : textColor,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
-                const Icon(Icons.arrow_drop_down),
+                const Icon(Icons.keyboard_arrow_down, color: Colors.blueGrey),
               ],
             ),
           ),
@@ -735,6 +854,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         const SizedBox(height: 12),
         SizedBox(
           width: double.infinity,
+          height: 49,
           child: FilledButton.icon(
             onPressed: selectedAttendanceDate == null
                 ? null
@@ -744,27 +864,33 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     });
                   },
             icon: const Icon(Icons.search),
-            label: const Text('Submit'),
-          ),
-        ),
-        if (submittedAttendanceDate != null) ...[
-          const SizedBox(height: 15),
-          sectionTitle('Attendance Results'),
-          const SizedBox(height: 10),
-          const Card(
-            color: Colors.white,
-            child: Padding(
-              padding: EdgeInsets.all(18),
-              child: Center(
-                child: Text(
-                  'No attendance records found for this date.',
-                  textAlign: TextAlign.center,
-                ),
-              ),
+            label: const Text(
+              'Search Attendance',
+              style: TextStyle(fontWeight: FontWeight.bold),
             ),
           ),
+        ),
+
+        if (submittedAttendanceDate != null) ...[
+          const SizedBox(height: 22),
+          sectionTitle(
+            'Attendance Results',
+            subtitle: 'Attendance for ${formatDate(submittedAttendanceDate!)}',
+          ),
+          const SizedBox(height: 12),
+          emptyCard(
+            icon: Icons.event_busy_outlined,
+            title: 'No Attendance Records',
+            message:
+                'There are no attendance records available for this date. '
+                'Once Staff marks your attendance, your daily subject-wise '
+                'status will appear here.',
+          ),
         ],
-        const SizedBox(height: 25),
+
+        const SizedBox(height: 27),
+
+        // SUBJECT-WISE OVERVIEW
         sectionTitle(
           'Overall Subject-wise Attendance',
           subtitle: 'Your attendance throughout the semester',
@@ -772,25 +898,65 @@ class _DashboardScreenState extends State<DashboardScreen> {
         const SizedBox(height: 12),
         Container(
           width: double.infinity,
-          padding: const EdgeInsets.all(18),
+          padding: const EdgeInsets.all(17),
           decoration: BoxDecoration(
             color: Colors.white,
-            borderRadius: BorderRadius.circular(15),
+            borderRadius: BorderRadius.circular(17),
             border: Border.all(color: const Color(0xFFEDF0F6)),
           ),
-          child: const Column(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Icon(Icons.analytics_outlined, size: 42, color: primaryColor),
-              SizedBox(height: 12),
-              Text(
-                'Subject attendance will appear here',
-                style: TextStyle(fontWeight: FontWeight.bold),
+              const Row(
+                children: [
+                  Icon(Icons.analytics_outlined, color: primaryColor, size: 23),
+                  SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Attendance Summary',
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.bold,
+                        color: textColor,
+                      ),
+                    ),
+                  ),
+                ],
               ),
-              SizedBox(height: 6),
-              Text(
-                'Attendance percentages, attended classes and total classes will be displayed subject-wise.',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: Colors.blueGrey, fontSize: 12),
+              const SizedBox(height: 17),
+              emptyCard(
+                icon: Icons.bar_chart_rounded,
+                title: 'No Subject Records Yet',
+                message:
+                    'Your subject-wise attendance percentage, '
+                    'classes attended and total classes will appear '
+                    'here after attendance records are connected.',
+              ),
+            ],
+          ),
+        ),
+
+        const SizedBox(height: 20),
+
+        // INFORMATION
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: const Color(0xFFEEF1FF),
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: const Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.info_outline, color: primaryColor, size: 20),
+              SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'Attendance information will be updated when your '
+                  'Staff members mark attendance and the attendance '
+                  'database is connected.',
+                  style: TextStyle(color: textColor, fontSize: 12, height: 1.5),
+                ),
               ),
             ],
           ),
@@ -799,15 +965,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  // ---------------------------------------------------------------------------
-  // STUDENT ASSIGNMENTS
-  // ---------------------------------------------------------------------------
-
   Widget assignmentsPage() {
     return ListView(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      padding: EdgeInsets.zero,
+      padding: const EdgeInsets.all(16),
       children: [
         const Text(
           'Assignments',
@@ -848,176 +1008,226 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  // ---------------------------------------------------------------------------
-  // STUDENT PASSWORD CONFIRMATION AND DELETION
-  // ---------------------------------------------------------------------------
+  Widget noticesPage() {
+    final notices = <Map<String, String>>[];
 
-  Future<bool> confirmStudentPassword() async {
-    final controller = TextEditingController();
-    final formKey = GlobalKey<FormState>();
-
-    final result = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (dialogContext) {
-        return AlertDialog(
-          title: const Text('Confirm Your Password'),
-          content: Form(
-            key: formKey,
-            child: TextFormField(
-              controller: controller,
-              obscureText: true,
-              autofocus: true,
-              decoration: const InputDecoration(
-                labelText: 'Student login password',
-                prefixIcon: Icon(Icons.lock_outline),
-              ),
-              validator: (value) {
-                if (value == null || value.isEmpty) {
-                  return 'Enter your password';
-                }
-                if (value != currentStudentPassword) {
-                  return 'Incorrect password';
-                }
-                return null;
-              },
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        sectionTitle(
+          'College Notices',
+          subtitle: 'Important announcements and circulars',
+        ),
+        const SizedBox(height: 18),
+        if (notices.isEmpty)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(25),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: const Color(0xFFEDF0F6)),
+            ),
+            child: const Column(
+              children: [
+                Icon(Icons.campaign_outlined, size: 48, color: primaryColor),
+                SizedBox(height: 12),
+                Text(
+                  'No Notices Available',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+                SizedBox(height: 6),
+                Text(
+                  'New notices published by Staff will appear here.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Colors.blueGrey, fontSize: 12),
+                ),
+              ],
             ),
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext, false),
-              child: const Text('Cancel'),
+        ...notices.map(
+          (notice) => Card(
+            color: Colors.white,
+            child: ListTile(
+              leading: const Icon(Icons.description, color: primaryColor),
+              title: Text(notice['title'] ?? ''),
+              subtitle: Text(notice['date'] ?? ''),
+              trailing: PopupMenuButton<String>(
+                onSelected: (value) {
+                  if (value == 'delete') {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Notice removed from your view.'),
+                      ),
+                    );
+                  }
+                },
+                itemBuilder: (_) => const [
+                  PopupMenuItem(
+                    value: 'download',
+                    child: Text('Download Notice'),
+                  ),
+                  PopupMenuItem(value: 'delete', child: Text('Delete Notice')),
+                ],
+              ),
             ),
-            FilledButton(
-              onPressed: () {
-                if (formKey.currentState!.validate()) {
-                  Navigator.pop(dialogContext, true);
-                }
-              },
-              child: const Text('Confirm'),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget noticePlaceholder(IconData icon, String title, String message) {
+    return Center(
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(icon, size: 45, color: primaryColor),
+          const SizedBox(height: 12),
+          Text(
+            title,
+            style: const TextStyle(
+              fontWeight: FontWeight.bold,
+              color: textColor,
             ),
-          ],
-        );
-      },
-    );
-
-    controller.dispose();
-    return result == true;
-  }
-
-  Future<void> deleteOneStudentItem(
-    List<Map<String, dynamic>> items,
-    Map<String, dynamic> item,
-    String type,
-  ) async {
-    final confirmed = await confirmStudentPassword();
-
-    if (!confirmed || !mounted) return;
-
-    setState(() {
-      items.remove(item);
-    });
-
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text('$type deleted.')));
-  }
-
-  Future<bool> deleteManyStudentItems(
-    List<Map<String, dynamic>> items,
-    List<Map<String, dynamic>> chosenItems,
-    String type,
-  ) async {
-    final confirmed = await confirmStudentPassword();
-
-    if (!confirmed || !mounted) return false;
-
-    setState(() {
-      items.removeWhere(chosenItems.contains);
-    });
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('${chosenItems.length} $type item(s) deleted.')),
-    );
-
-    return true;
-  }
-
-  Widget studentManageableList({
-    required String title,
-    required String subtitle,
-    required List<Map<String, dynamic>> items,
-    required String itemType,
-    required IconData icon,
-    required String emptyTitle,
-    required String emptyMessage,
-  }) {
-    return StudentSelectableSection(
-      title: title,
-      subtitle: subtitle,
-      items: items,
-      itemType: itemType,
-      icon: icon,
-      emptyTitle: emptyTitle,
-      emptyMessage: emptyMessage,
-      onDeleteOne: (item) {
-        return deleteOneStudentItem(items, item, itemType);
-      },
-      onDeleteMany: (chosenItems) {
-        return deleteManyStudentItems(items, chosenItems, itemType);
-      },
-    );
-  }
-
-  Widget noticesPage() {
-    return studentManageableList(
-      title: 'College Notices',
-      subtitle: 'Important announcements and circulars',
-      items: studentNotices,
-      itemType: 'Notice',
-      icon: Icons.description_outlined,
-      emptyTitle: 'No Notices Available',
-      emptyMessage: 'New notices published by Staff will appear here.',
+          ),
+          const SizedBox(height: 6),
+          Text(
+            message,
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: Colors.blueGrey, fontSize: 12),
+          ),
+        ],
+      ),
     );
   }
 
   Widget notificationsPage() {
     final now = DateTime.now();
+    final notifications = <Map<String, dynamic>>[];
 
-    studentNotifications.removeWhere((item) {
-      final createdAt = item['createdAt'];
+    final recentNotifications = notifications.where((item) {
+      final createdAt = item['createdAt'] as DateTime;
+      return now.difference(createdAt).inHours < 72;
+    }).toList();
 
-      if (createdAt is! DateTime) return false;
-
-      return now.difference(createdAt).inHours >= 72;
-    });
-
-    return studentManageableList(
-      title: 'Notifications',
-      subtitle: 'Everything happening in your academic account',
-      items: studentNotifications,
-      itemType: 'Notification',
-      icon: Icons.notifications_active_outlined,
-      emptyTitle: 'No Recent Notifications',
-      emptyMessage: 'Updates about new notes, assignments, notices and timetable changes will appear here. Notifications remain visible for 3 days.',
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        sectionTitle(
+          'Notifications',
+          subtitle: 'Everything happening in your academic account',
+        ),
+        const SizedBox(height: 18),
+        if (recentNotifications.isEmpty)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(25),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: const Color(0xFFEDF0F6)),
+            ),
+            child: const Column(
+              children: [
+                Icon(Icons.notifications_none, size: 48, color: primaryColor),
+                SizedBox(height: 12),
+                Text(
+                  'No Recent Notifications',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+                SizedBox(height: 6),
+                Text(
+                  'Updates about new notes, assignments, notices and timetable changes will appear here.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Colors.blueGrey, fontSize: 12),
+                ),
+                SizedBox(height: 8),
+                Text(
+                  'Notifications remain visible for 3 days.',
+                  style: TextStyle(color: Colors.blueGrey, fontSize: 11),
+                ),
+              ],
+            ),
+          ),
+        ...recentNotifications.map(
+          (item) => Card(
+            color: Colors.white,
+            child: ListTile(
+              leading: const Icon(
+                Icons.notifications_active,
+                color: primaryColor,
+              ),
+              title: Text(item['title']),
+              subtitle: Text(item['message']),
+            ),
+          ),
+        ),
+      ],
     );
   }
 
   Widget materialsPage() {
-    return studentManageableList(
-      title: 'Study Materials',
-      subtitle: 'Subject-wise notes and learning resources',
-      items: studentMaterials,
-      itemType: 'Study material',
-      icon: Icons.menu_book_outlined,
-      emptyTitle: 'No Study Materials Yet',
-      emptyMessage:
-          'Subjects and their notes uploaded by Staff will appear here.',
+    final subjects = <String>[];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        sectionTitle(
+          'Study Materials',
+          subtitle: 'Subject-wise notes and learning resources',
+        ),
+        const SizedBox(height: 18),
+        if (subjects.isEmpty)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(25),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: const Color(0xFFEDF0F6)),
+            ),
+            child: const Column(
+              children: [
+                Icon(Icons.menu_book_outlined, size: 48, color: primaryColor),
+                SizedBox(height: 12),
+                Text(
+                  'No Study Materials Yet',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+                SizedBox(height: 6),
+                Text(
+                  'Subjects and their notes uploaded by Staff will appear here.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Colors.blueGrey, fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+        ...subjects.map(
+          (subject) => Card(
+            color: Colors.white,
+            child: ListTile(
+              leading: const CircleAvatar(
+                backgroundColor: Color(0xFFEEF1FF),
+                child: Icon(Icons.folder, color: primaryColor),
+              ),
+              title: Text(
+                subject,
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () {
+                ScaffoldMessenger.of(
+                  context,
+                ).showSnackBar(SnackBar(content: Text('$subject materials')));
+              },
+            ),
+          ),
+        ),
+      ],
     );
   }
-
-  // ---------------------------------------------------------------------------
-  // STUDENT SETTINGS AND PASSWORD CHANGE
-  // ---------------------------------------------------------------------------
 
   Widget settingsPage() {
     return Column(
@@ -1039,14 +1249,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
               Navigator.push(
                 context,
                 MaterialPageRoute(
-                  builder: (_) => StudentChangePasswordPage(
-                    studentId: widget.studentId,
-                    onPasswordChanged: (newPassword) {
-                      setState(() {
-                        currentStudentPassword = newPassword;
-                      });
-                    },
-                  ),
+                  builder: (_) => const StudentChangePasswordPage(),
                 ),
               );
             },
@@ -1086,50 +1289,23 @@ class _DashboardScreenState extends State<DashboardScreen> {
           orElse: () =>
               ModuleItem(active, 'Student academic service', Icons.school),
         );
-
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             sectionTitle(module.name, subtitle: module.description),
             const SizedBox(height: 18),
+            if (active == 'Assignments') alertCard(),
+            const SizedBox(height: 15),
             noticePlaceholder(
               module.icon,
               module.name,
               'Your ${module.name.toLowerCase()} information will appear here.',
             ),
+            const SizedBox(height: 15),
           ],
         );
     }
   }
-
-  Widget noticePlaceholder(IconData icon, String title, String message) {
-    return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(icon, size: 45, color: primaryColor),
-          const SizedBox(height: 12),
-          Text(
-            title,
-            style: const TextStyle(
-              fontWeight: FontWeight.bold,
-              color: textColor,
-            ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            message,
-            textAlign: TextAlign.center,
-            style: const TextStyle(color: Colors.blueGrey, fontSize: 12),
-          ),
-        ],
-      ),
-    );
-  }
-
-  // ---------------------------------------------------------------------------
-  // ADMIN AND STAFF DASHBOARD
-  // ---------------------------------------------------------------------------
 
   Widget adminStaffDashboard() {
     final stats = widget.role == 'Admin'
@@ -1167,14 +1343,16 @@ class _DashboardScreenState extends State<DashboardScreen> {
           crossAxisSpacing: 12,
           mainAxisSpacing: 12,
           childAspectRatio: 1.25,
-          children: stats.map((s) {
-            return overviewCard(
-              s[0] as String,
-              s[1] as String,
-              s[2] as IconData,
-              primaryColor,
-            );
-          }).toList(),
+          children: stats
+              .map(
+                (s) => overviewCard(
+                  s[0] as String,
+                  s[1] as String,
+                  s[2] as IconData,
+                  primaryColor,
+                ),
+              )
+              .toList(),
         ),
         const SizedBox(height: 25),
         sectionTitle('Management Modules'),
@@ -1189,156 +1367,137 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  // ---------------------------------------------------------------------------
-  // ADMIN STUDENT MANAGEMENT
-  // ---------------------------------------------------------------------------
-
   Future<void> showStudentForm({StudentRecord? existing}) async {
     final name = TextEditingController(text: existing?.name ?? '');
     final roll = TextEditingController(text: existing?.roll ?? '');
     final email = TextEditingController(text: existing?.email ?? '');
     final phone = TextEditingController(text: existing?.phone ?? '');
     final parent = TextEditingController(text: existing?.parentPhone ?? '');
-
     String department = existing?.department ?? '';
     String batch = existing?.batch ?? '';
 
     final result = await showDialog<StudentRecord>(
       context: context,
-      builder: (dialogContext) {
-        return StatefulBuilder(
-          builder: (context, setDialogState) {
-            return AlertDialog(
-              title: Text(existing == null ? 'Add Student' : 'Edit Student'),
-              content: SizedBox(
-                width: 430,
-                child: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      TextField(
-                        controller: name,
-                        decoration: const InputDecoration(
-                          labelText: 'Full Name *',
-                        ),
-                      ),
-                      TextField(
-                        controller: roll,
-                        decoration: const InputDecoration(
-                          labelText: 'University Roll Number *',
-                        ),
-                      ),
-                      TextField(
-                        controller: email,
-                        keyboardType: TextInputType.emailAddress,
-                        decoration: const InputDecoration(labelText: 'Email'),
-                      ),
-                      TextField(
-                        controller: phone,
-                        keyboardType: TextInputType.phone,
-                        decoration: const InputDecoration(
-                          labelText: 'Student Phone',
-                        ),
-                      ),
-                      TextField(
-                        controller: parent,
-                        keyboardType: TextInputType.phone,
-                        decoration: const InputDecoration(
-                          labelText: 'Parent Phone',
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      DropdownButtonFormField<String>(
-                        initialValue: department.isEmpty ? null : department,
-                        decoration: const InputDecoration(
-                          labelText: 'Department *',
-                        ),
-                        items:
-                            [
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: Text(existing == null ? 'Add Student' : 'Edit Student'),
+          content: SizedBox(
+            width: 430,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    controller: name,
+                    decoration: const InputDecoration(labelText: 'Full Name *'),
+                  ),
+                  TextField(
+                    controller: roll,
+                    decoration: const InputDecoration(
+                      labelText: 'University Roll Number *',
+                    ),
+                  ),
+                  TextField(
+                    controller: email,
+                    keyboardType: TextInputType.emailAddress,
+                    decoration: const InputDecoration(labelText: 'Email'),
+                  ),
+                  TextField(
+                    controller: phone,
+                    keyboardType: TextInputType.phone,
+                    decoration: const InputDecoration(
+                      labelText: 'Student Phone',
+                    ),
+                  ),
+                  TextField(
+                    controller: parent,
+                    keyboardType: TextInputType.phone,
+                    decoration: const InputDecoration(
+                      labelText: 'Parent Phone',
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    initialValue: department.isEmpty ? null : department,
+                    decoration: const InputDecoration(
+                      labelText: 'Department *',
+                    ),
+                    items:
+                        [
                               'Computer Science',
                               'Electronics',
                               'Electrical',
                               'Mechanical',
                               'Civil',
-                            ].map((d) {
-                              return DropdownMenuItem(value: d, child: Text(d));
-                            }).toList(),
-                        onChanged: (v) {
-                          setDialogState(() {
-                            department = v ?? '';
-                          });
-                        },
-                      ),
-                      const SizedBox(height: 12),
-                      DropdownButtonFormField<String>(
-                        initialValue: batch.isEmpty ? null : batch,
-                        decoration: const InputDecoration(
-                          labelText: 'Admission Batch *',
-                        ),
-                        items:
-                            [
+                            ]
+                            .map(
+                              (d) => DropdownMenuItem(value: d, child: Text(d)),
+                            )
+                            .toList(),
+                    onChanged: (v) =>
+                        setDialogState(() => department = v ?? ''),
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    initialValue: batch.isEmpty ? null : batch,
+                    decoration: const InputDecoration(
+                      labelText: 'Admission Batch *',
+                    ),
+                    items:
+                        [
                               '2022-2026',
                               '2023-2027',
                               '2024-2028',
                               '2025-2029',
                               '2026-2030',
-                            ].map((b) {
-                              return DropdownMenuItem(value: b, child: Text(b));
-                            }).toList(),
-                        onChanged: (v) {
-                          setDialogState(() {
-                            batch = v ?? '';
-                          });
-                        },
-                      ),
-                    ],
+                            ]
+                            .map(
+                              (b) => DropdownMenuItem(value: b, child: Text(b)),
+                            )
+                            .toList(),
+                    onChanged: (v) => setDialogState(() => batch = v ?? ''),
                   ),
-                ),
+                ],
               ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(dialogContext),
-                  child: const Text('Cancel'),
-                ),
-                FilledButton(
-                  onPressed: () {
-                    if (name.text.trim().isEmpty ||
-                        roll.text.trim().isEmpty ||
-                        department.isEmpty ||
-                        batch.isEmpty) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Complete all required fields.'),
-                        ),
-                      );
-                      return;
-                    }
-
-                    Navigator.pop(
-                      dialogContext,
-                      StudentRecord(
-                        id:
-                            existing?.id ??
-                            DateTime.now().millisecondsSinceEpoch,
-                        name: name.text.trim(),
-                        roll: roll.text.trim(),
-                        email: email.text.trim(),
-                        phone: phone.text.trim(),
-                        parentPhone: parent.text.trim(),
-                        department: department,
-                        batch: batch,
-                      ),
-                    );
-                  },
-                  child: Text(
-                    existing == null ? 'Add Student' : 'Save Changes',
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () {
+                if (name.text.trim().isEmpty ||
+                    roll.text.trim().isEmpty ||
+                    department.isEmpty ||
+                    batch.isEmpty) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Complete all required fields.'),
+                    ),
+                  );
+                  return;
+                }
+                Navigator.pop(
+                  dialogContext,
+                  StudentRecord(
+                    id: existing?.id ?? DateTime.now().millisecondsSinceEpoch,
+                    name: name.text.trim(),
+                    roll: roll.text.trim(),
+                    email: email.text.trim(),
+                    phone: phone.text.trim(),
+                    parentPhone: parent.text.trim(),
+                    department: department,
+                    batch: batch,
                   ),
-                ),
-              ],
-            );
-          },
-        );
-      },
+                );
+              },
+              child: Text(existing == null ? 'Add Student' : 'Save Changes'),
+            ),
+          ],
+        ),
+      ),
     );
 
     name.dispose();
@@ -1367,10 +1526,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         students.add(result);
       } else {
         final index = students.indexWhere((s) => s.id == existing.id);
-
-        if (index != -1) {
-          students[index] = result;
-        }
+        if (index != -1) students[index] = result;
       }
     });
   }
@@ -1378,29 +1534,24 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Future<void> deleteStudent(StudentRecord student) async {
     final confirm = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) {
-        return AlertDialog(
-          title: const Text('Delete Student?'),
-          content: Text('Delete ${student.name} from the student list?'),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext, false),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              style: FilledButton.styleFrom(backgroundColor: Colors.red),
-              onPressed: () => Navigator.pop(dialogContext, true),
-              child: const Text('Delete'),
-            ),
-          ],
-        );
-      },
+      builder: (context) => AlertDialog(
+        title: const Text('Delete Student?'),
+        content: Text('Delete ${student.name} from the student list?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
     );
-
     if (confirm == true && mounted) {
-      setState(() {
-        students.removeWhere((s) => s.id == student.id);
-      });
+      setState(() => students.removeWhere((s) => s.id == student.id));
     }
   }
 
@@ -1417,13 +1568,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
     if (active == 'Students' && widget.role == 'Admin') {
       return adminStudentPage();
     }
-
     final module = modules.firstWhere(
       (m) => m.name == active,
       orElse: () =>
           const ModuleItem('Module', 'Module details', Icons.dashboard),
     );
-
     return Column(
       children: [
         const SizedBox(height: 40),
@@ -1445,10 +1594,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
       ],
     );
   }
-
-  // ---------------------------------------------------------------------------
-  // MAIN BUILD
-  // ---------------------------------------------------------------------------
 
   @override
   Widget build(BuildContext context) {
@@ -1490,17 +1635,19 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     ),
                     Expanded(
                       child: ListView(
-                        children: modules.map((m) {
-                          return ListTile(
-                            leading: Icon(m.icon),
-                            title: Text(m.name),
-                            selected: active == m.name,
-                            onTap: () {
-                              openPage(m.name);
-                              Navigator.pop(context);
-                            },
-                          );
-                        }).toList(),
+                        children: modules
+                            .map(
+                              (m) => ListTile(
+                                leading: Icon(m.icon),
+                                title: Text(m.name),
+                                selected: active == m.name,
+                                onTap: () {
+                                  openPage(m.name);
+                                  Navigator.pop(context);
+                                },
+                              ),
+                            )
+                            .toList(),
                       ),
                     ),
                     ListTile(
@@ -1517,6 +1664,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
       appBar: AppBar(
         title: Text(title, style: const TextStyle(fontWeight: FontWeight.bold)),
+        leading: isStudent ? null : null,
         actions: [
           if (!isStudent)
             IconButton(onPressed: logout, icon: const Icon(Icons.logout)),
@@ -1566,273 +1714,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 }
 
-// -----------------------------------------------------------------------------
-// STUDENT SELECTABLE SECTION
-// -----------------------------------------------------------------------------
-
-class StudentSelectableSection extends StatefulWidget {
-  final String title;
-  final String subtitle;
-  final String itemType;
-  final String emptyTitle;
-  final String emptyMessage;
-
-  final List<Map<String, dynamic>> items;
-  final IconData icon;
-
-  final Future<void> Function(Map<String, dynamic>) onDeleteOne;
-  final Future<bool> Function(List<Map<String, dynamic>>) onDeleteMany;
-
-  const StudentSelectableSection({
-    super.key,
-    required this.title,
-    required this.subtitle,
-    required this.items,
-    required this.itemType,
-    required this.icon,
-    required this.emptyTitle,
-    required this.emptyMessage,
-    required this.onDeleteOne,
-    required this.onDeleteMany,
-  });
-
-  @override
-  State<StudentSelectableSection> createState() =>
-      _StudentSelectableSectionState();
-}
-
-class _StudentSelectableSectionState extends State<StudentSelectableSection> {
-  bool selectionMode = false;
-  final Set<int> selectedIndexes = {};
-
-  @override
-  void didUpdateWidget(covariant StudentSelectableSection oldWidget) {
-    super.didUpdateWidget(oldWidget);
-
-    selectedIndexes.removeWhere((index) => index >= widget.items.length);
-
-    if (widget.items.isEmpty) {
-      selectionMode = false;
-      selectedIndexes.clear();
-    }
-  }
-
-  void toggleSelection(int index, bool? selected) {
-    setState(() {
-      if (selected == true) {
-        selectedIndexes.add(index);
-      } else {
-        selectedIndexes.remove(index);
-      }
-
-      if (selectedIndexes.isEmpty) {
-        selectionMode = false;
-      }
-    });
-  }
-
-  void selectAll() {
-    setState(() {
-      selectionMode = true;
-
-      if (selectedIndexes.length == widget.items.length) {
-        selectedIndexes.clear();
-      } else {
-        selectedIndexes
-          ..clear()
-          ..addAll(List.generate(widget.items.length, (index) => index));
-      }
-    });
-  }
-
-  Future<void> deleteSelected() async {
-    if (selectedIndexes.isEmpty) return;
-
-    final chosen = selectedIndexes
-        .where((index) => index >= 0 && index < widget.items.length)
-        .map((index) => widget.items[index])
-        .toList();
-
-    final deleted = await widget.onDeleteMany(chosen);
-
-    if (deleted && mounted) {
-      setState(() {
-        selectedIndexes.clear();
-        selectionMode = false;
-      });
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          widget.title,
-          style: const TextStyle(
-            fontSize: 21,
-            fontWeight: FontWeight.bold,
-            color: textColor,
-          ),
-        ),
-        const SizedBox(height: 5),
-        Text(
-          widget.subtitle,
-          style: const TextStyle(color: Colors.blueGrey, fontSize: 13),
-        ),
-        const SizedBox(height: 14),
-        if (widget.items.isNotEmpty) ...[
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              OutlinedButton.icon(
-                onPressed: () {
-                  setState(() {
-                    selectionMode = !selectionMode;
-
-                    if (!selectionMode) {
-                      selectedIndexes.clear();
-                    }
-                  });
-                },
-                icon: Icon(selectionMode ? Icons.close : Icons.checklist),
-                label: Text(selectionMode ? 'Cancel' : 'Select'),
-              ),
-              OutlinedButton.icon(
-                onPressed: selectAll,
-                icon: const Icon(Icons.select_all),
-                label: Text(
-                  selectedIndexes.length == widget.items.length
-                      ? 'Deselect All'
-                      : 'Select All',
-                ),
-              ),
-              if (selectionMode)
-                FilledButton.icon(
-                  onPressed: selectedIndexes.isEmpty ? null : deleteSelected,
-                  style: FilledButton.styleFrom(backgroundColor: Colors.red),
-                  icon: const Icon(Icons.delete_outline),
-                  label: Text('Delete Selected (${selectedIndexes.length})'),
-                ),
-            ],
-          ),
-          const SizedBox(height: 10),
-        ],
-        if (widget.items.isEmpty)
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(25),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: const Color(0xFFEDF0F6)),
-            ),
-            child: Column(
-              children: [
-                Icon(widget.icon, size: 48, color: primaryColor),
-                const SizedBox(height: 12),
-                Text(
-                  widget.emptyTitle,
-                  style: const TextStyle(fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  widget.emptyMessage,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(color: Colors.blueGrey, fontSize: 12),
-                ),
-              ],
-            ),
-          )
-        else
-          ...List.generate(widget.items.length, (index) {
-            final item = widget.items[index];
-
-            final title = (item['title'] ?? item['name'] ?? widget.itemType)
-                .toString();
-
-            final subtitle =
-                (item['message'] ?? item['date'] ?? item['description'] ?? '')
-                    .toString();
-
-            return Card(
-              color: Colors.white,
-              child: Row(
-                children: [
-                  if (selectionMode)
-                    Checkbox(
-                      value: selectedIndexes.contains(index),
-                      onChanged: (value) {
-                        toggleSelection(index, value);
-                      },
-                    )
-                  else
-                    Padding(
-                      padding: const EdgeInsets.only(left: 14),
-                      child: Icon(widget.icon, color: primaryColor),
-                    ),
-                  Expanded(
-                    child: ListTile(
-                      title: Text(
-                        title,
-                        style: const TextStyle(fontWeight: FontWeight.w600),
-                      ),
-                      subtitle: subtitle.isEmpty ? null : Text(subtitle),
-                      onTap: selectionMode
-                          ? () {
-                              toggleSelection(
-                                index,
-                                !selectedIndexes.contains(index),
-                              );
-                            }
-                          : null,
-                    ),
-                  ),
-                  if (!selectionMode)
-                    PopupMenuButton<String>(
-                      onSelected: (value) {
-                        if (value == 'delete') {
-                          widget.onDeleteOne(item);
-                        }
-
-                        if (value == 'download') {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text(
-                                'Connect file download with the backend to download this item.',
-                              ),
-                            ),
-                          );
-                        }
-                      },
-                      itemBuilder: (_) => [
-                        if (widget.itemType == 'Notice' ||
-                            widget.itemType == 'Study material')
-                          const PopupMenuItem(
-                            value: 'download',
-                            child: Text('Download'),
-                          ),
-                        const PopupMenuItem(
-                          value: 'delete',
-                          child: Text('Delete'),
-                        ),
-                      ],
-                    ),
-                ],
-              ),
-            );
-          }),
-      ],
-    );
-  }
-}
-
-// -----------------------------------------------------------------------------
-// ADMIN STUDENT MANAGEMENT PAGE
-// -----------------------------------------------------------------------------
-
 class StudentManagementPage extends StatefulWidget {
   final List<StudentRecord> students;
   final VoidCallback onAdd;
@@ -1862,12 +1743,10 @@ class _StudentManagementPageState extends State<StudentManagementPage> {
         .map((s) => s.department)
         .toSet()
         .toList();
-
     final batches = widget.students.map((s) => s.batch).toSet().toList();
 
     final filtered = widget.students.where((s) {
       final q = search.toLowerCase();
-
       return (s.name.toLowerCase().contains(q) ||
               s.roll.toLowerCase().contains(q)) &&
           (selectedDepartment == 'All' || s.department == selectedDepartment) &&
@@ -1875,11 +1754,10 @@ class _StudentManagementPageState extends State<StudentManagementPage> {
     }).toList();
 
     final grouped = <String, Map<String, List<StudentRecord>>>{};
-
-    for (final student in filtered) {
-      grouped.putIfAbsent(student.batch, () => {});
-      grouped[student.batch]!.putIfAbsent(student.department, () => []);
-      grouped[student.batch]![student.department]!.add(student);
+    for (final s in filtered) {
+      grouped.putIfAbsent(s.batch, () => {});
+      grouped[s.batch]!.putIfAbsent(s.department, () => []);
+      grouped[s.batch]![s.department]!.add(s);
     }
 
     return Column(
@@ -1951,29 +1829,29 @@ class _StudentManagementPageState extends State<StudentManagementPage> {
         DropdownButtonFormField<String>(
           initialValue: selectedBatch,
           decoration: const InputDecoration(labelText: 'Admission Batch'),
-          items: ['All', ...batches].map((b) {
-            return DropdownMenuItem(
-              value: b,
-              child: Text(b == 'All' ? 'All Batches' : b),
-            );
-          }).toList(),
-          onChanged: (v) {
-            setState(() => selectedBatch = v ?? 'All');
-          },
+          items: ['All', ...batches]
+              .map(
+                (b) => DropdownMenuItem(
+                  value: b,
+                  child: Text(b == 'All' ? 'All Batches' : b),
+                ),
+              )
+              .toList(),
+          onChanged: (v) => setState(() => selectedBatch = v ?? 'All'),
         ),
         const SizedBox(height: 10),
         DropdownButtonFormField<String>(
           initialValue: selectedDepartment,
           decoration: const InputDecoration(labelText: 'Department'),
-          items: ['All', ...departments].map((d) {
-            return DropdownMenuItem(
-              value: d,
-              child: Text(d == 'All' ? 'All Departments' : d),
-            );
-          }).toList(),
-          onChanged: (v) {
-            setState(() => selectedDepartment = v ?? 'All');
-          },
+          items: ['All', ...departments]
+              .map(
+                (d) => DropdownMenuItem(
+                  value: d,
+                  child: Text(d == 'All' ? 'All Departments' : d),
+                ),
+              )
+              .toList(),
+          onChanged: (v) => setState(() => selectedDepartment = v ?? 'All'),
         ),
         const SizedBox(height: 18),
         if (filtered.isEmpty)
@@ -1984,8 +1862,8 @@ class _StudentManagementPageState extends State<StudentManagementPage> {
               child: Center(child: Text('No students found.')),
             ),
           ),
-        ...grouped.entries.map((batch) {
-          return Column(
+        ...grouped.entries.map(
+          (batch) => Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Padding(
@@ -1999,8 +1877,8 @@ class _StudentManagementPageState extends State<StudentManagementPage> {
                   ),
                 ),
               ),
-              ...batch.value.entries.map((department) {
-                return Card(
+              ...batch.value.entries.map(
+                (department) => Card(
                   color: Colors.white,
                   child: Padding(
                     padding: const EdgeInsets.all(12),
@@ -2019,13 +1897,13 @@ class _StudentManagementPageState extends State<StudentManagementPage> {
                           ),
                         ),
                         const Divider(),
-                        ...department.value.map((s) {
-                          return ListTile(
+                        ...department.value.map(
+                          (s) => ListTile(
                             contentPadding: EdgeInsets.zero,
                             leading: CircleAvatar(
                               backgroundColor: const Color(0xFFEEF1FF),
                               child: Text(
-                                s.name.isEmpty ? '?' : s.name[0].toUpperCase(),
+                                s.name[0].toUpperCase(),
                                 style: const TextStyle(color: primaryColor),
                               ),
                             ),
@@ -2043,12 +1921,8 @@ class _StudentManagementPageState extends State<StudentManagementPage> {
                             isThreeLine: true,
                             trailing: PopupMenuButton<String>(
                               onSelected: (v) {
-                                if (v == 'edit') {
-                                  widget.onEdit(s);
-                                }
-                                if (v == 'delete') {
-                                  widget.onDelete(s);
-                                }
+                                if (v == 'edit') widget.onEdit(s);
+                                if (v == 'delete') widget.onDelete(s);
                               },
                               itemBuilder: (_) => const [
                                 PopupMenuItem(
@@ -2061,16 +1935,16 @@ class _StudentManagementPageState extends State<StudentManagementPage> {
                                 ),
                               ],
                             ),
-                          );
-                        }),
+                          ),
+                        ),
                       ],
                     ),
                   ),
-                );
-              }),
+                ),
+              ),
             ],
-          );
-        }),
+          ),
+        ),
       ],
     );
   }
@@ -2102,19 +1976,8 @@ class _StudentManagementPageState extends State<StudentManagementPage> {
   }
 }
 
-// -----------------------------------------------------------------------------
-// STUDENT CHANGE PASSWORD
-// -----------------------------------------------------------------------------
-
 class StudentChangePasswordPage extends StatefulWidget {
-  final String studentId;
-  final ValueChanged<String> onPasswordChanged;
-
-  const StudentChangePasswordPage({
-    super.key,
-    required this.studentId,
-    required this.onPasswordChanged,
-  });
+  const StudentChangePasswordPage({super.key});
 
   @override
   State<StudentChangePasswordPage> createState() =>
@@ -2125,7 +1988,6 @@ class _StudentChangePasswordPageState extends State<StudentChangePasswordPage> {
   final _formKey = GlobalKey<FormState>();
   final _studentIdController = TextEditingController();
   final _newPasswordController = TextEditingController();
-
   bool _hidePassword = true;
 
   @override
@@ -2138,17 +2000,13 @@ class _StudentChangePasswordPageState extends State<StudentChangePasswordPage> {
   void _submitPasswordForm() {
     if (!_formKey.currentState!.validate()) return;
 
-    widget.onPasswordChanged(_newPasswordController.text);
-
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
         content: Text(
-          'Password updated for this session. Connect Appwrite authentication to save it permanently.',
+          'Form validated. Connect Appwrite authentication to update the password.',
         ),
       ),
     );
-
-    Navigator.pop(context);
   }
 
   @override
@@ -2225,12 +2083,6 @@ class _StudentChangePasswordPageState extends State<StudentChangePasswordPage> {
                           if (value == null || value.trim().isEmpty) {
                             return 'Enter your Student ID';
                           }
-
-                          if (value.trim().toLowerCase() !=
-                              widget.studentId.trim().toLowerCase()) {
-                            return 'Student ID does not match your login';
-                          }
-
                           return null;
                         },
                       ),
@@ -2258,11 +2110,9 @@ class _StudentChangePasswordPageState extends State<StudentChangePasswordPage> {
                           if (value == null || value.isEmpty) {
                             return 'Enter a new password';
                           }
-
                           if (value.length < 8) {
                             return 'Minimum 8 characters required';
                           }
-
                           return null;
                         },
                       ),
