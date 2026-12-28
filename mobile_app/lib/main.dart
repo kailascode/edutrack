@@ -175,6 +175,16 @@ builder: (_) {
                     'Academic management made simpler.',
                     style: TextStyle(color: Colors.blueGrey, fontSize: 12),
                   ),
+                  const SizedBox(height: 28),
+                  const Text(
+                    'Kailas',
+                    style: TextStyle(
+                      color: Color(0xFF9AA3B5),
+                      fontSize: 11,
+                      letterSpacing: 1.1,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
                 ],
               ),
             ),
