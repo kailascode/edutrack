@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
 
 const Color staffBlue = Color(0xFF3449A5);
@@ -25,6 +26,7 @@ class StaffWorkspaceScreen extends StatefulWidget {
 }
 
 class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
+  bool _exitDialogOpen = false;
   int _navigationIndex = 0;
   late String _currentPassword;
 
@@ -160,6 +162,39 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
     Navigator.push(context, MaterialPageRoute(builder: (_) => page));
   }
 
+  Future<void> _handleSystemBack() async {
+    if (!mounted) return;
+    if (_navigationIndex != 0) {
+      setState(() => _navigationIndex = 0);
+      return;
+    }
+    if (_exitDialogOpen) return;
+    _exitDialogOpen = true;
+    try {
+      final shouldExit = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Exit EduTrack?'),
+          content: const Text('Do you want to close the app? You will remain signed in if you cancel.'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('Exit'),
+            ),
+          ],
+        ),
+      );
+      if (shouldExit == true && mounted) await SystemNavigator.pop();
+    } finally {
+      _exitDialogOpen = false;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final pages = [
@@ -184,7 +219,12 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
       ),
     ];
 
-    return Scaffold(
+    return PopScope<Object?>(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop) _handleSystemBack();
+      },
+      child: Scaffold(
       backgroundColor: staffBg,
       body: SafeArea(child: pages[_navigationIndex]),
       bottomNavigationBar: NavigationBar(
@@ -216,6 +256,7 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
             label: 'Settings',
           ),
         ],
+      ),
       ),
     );
   }
