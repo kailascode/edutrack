@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
 
 const Color staffBlue = Color(0xFF3449A5);
@@ -25,6 +26,7 @@ class StaffWorkspaceScreen extends StatefulWidget {
 }
 
 class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
+  bool _exitDialogOpen = false;
   int _navigationIndex = 0;
   late String _currentPassword;
 
@@ -160,6 +162,39 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
     Navigator.push(context, MaterialPageRoute(builder: (_) => page));
   }
 
+  Future<void> _handleSystemBack() async {
+    if (!mounted) return;
+    if (_navigationIndex != 0) {
+      setState(() => _navigationIndex = 0);
+      return;
+    }
+    if (_exitDialogOpen) return;
+    _exitDialogOpen = true;
+    try {
+      final shouldExit = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Exit EduTrack?'),
+          content: const Text('Do you want to close the app? You will remain signed in if you cancel.'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('Exit'),
+            ),
+          ],
+        ),
+      );
+      if (shouldExit == true && mounted) await SystemNavigator.pop();
+    } finally {
+      _exitDialogOpen = false;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final pages = [
@@ -184,7 +219,12 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
       ),
     ];
 
-    return Scaffold(
+    return PopScope<Object?>(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop) _handleSystemBack();
+      },
+      child: Scaffold(
       backgroundColor: staffBg,
       body: SafeArea(child: pages[_navigationIndex]),
       bottomNavigationBar: NavigationBar(
@@ -216,6 +256,7 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
             label: 'Settings',
           ),
         ],
+      ),
       ),
     );
   }
@@ -405,7 +446,7 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
           style: const TextStyle(fontWeight: FontWeight.bold),
         ),
         subtitle: Text(
-          'Class ${assignment.className} • Due ${_date(assignment.deadline)}',
+          'Class ${assignment.className} ΓÇó Due ${_date(assignment.deadline)}',
         ),
         trailing: Text(
           remaining <= 0 ? 'Due today' : '$remaining days left',
@@ -516,7 +557,7 @@ class _MyClassesPage extends StatelessWidget {
                   style: const TextStyle(fontWeight: FontWeight.bold),
                 ),
                 subtitle: Text(
-                  '${item.department}\n${item.batch} • ${item.students.length} students',
+                  '${item.department}\n${item.batch} ΓÇó ${item.students.length} students',
                 ),
                 isThreeLine: true,
                 trailing: const Icon(Icons.arrow_forward_ios, size: 16),
@@ -686,7 +727,7 @@ class _ClassDetailsPageState extends State<_ClassDetailsPage> {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  '${staffClass.department} • ${staffClass.batch}',
+                  '${staffClass.department} ΓÇó ${staffClass.batch}',
                   style: const TextStyle(color: Colors.white70),
                 ),
                 const SizedBox(height: 17),
@@ -997,11 +1038,20 @@ class _AssignmentsPageState extends State<_AssignmentsPage> {
                     item.title,
                     style: const TextStyle(fontWeight: FontWeight.bold),
                   ),
-                  subtitle: Text(
-                    'Class ${item.className}\nDue: ${widget.date(item.deadline)}\n'
-                    'Reminder: ${item.reminderDays} days before\n${item.description}',
+                  subtitle: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Class ${item.className}\nDue: ${widget.date(item.deadline)}\n'
+                        'Reminder: ${item.reminderDays} days before\n${item.description}',
+                      ),
+                      if (item.attachments.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        _attachmentList(item.attachments),
+                      ],
+                    ],
                   ),
-                  isThreeLine: true,
+                  isThreeLine: false,
                   trailing: _selectionMode
                       ? null
                       : IconButton(
@@ -1024,6 +1074,7 @@ class _AssignmentsPageState extends State<_AssignmentsPage> {
     final description = TextEditingController();
     DateTime deadline = DateTime.now().add(const Duration(days: 7));
     int reminderDays = 3;
+    final attachments = <PlatformFile>[];
 
     final result = await showDialog<_Assignment>(
       context: context,
@@ -1073,6 +1124,30 @@ class _AssignmentsPageState extends State<_AssignmentsPage> {
                     if (v != null) setDialogState(() => reminderDays = v);
                   },
                 ),
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: () async {
+                      final files = await _pickFiles();
+                      if (files.isEmpty) return;
+                      setDialogState(() {
+                        for (final file in files) {
+                          if (!attachments.any((f) => f.name == file.name)) {
+                            attachments.add(file);
+                          }
+                        }
+                      });
+                    },
+                    icon: const Icon(Icons.attach_file),
+                    label: const Text('Attach Media / Files'),
+                  ),
+                ),
+                _attachmentList(
+                  attachments,
+                  onRemove: (file) =>
+                      setDialogState(() => attachments.remove(file)),
+                ),
               ],
             ),
           ),
@@ -1095,6 +1170,7 @@ class _AssignmentsPageState extends State<_AssignmentsPage> {
                     className: _selectedClass!,
                     deadline: deadline,
                     reminderDays: reminderDays,
+                    attachments: List.of(attachments),
                   ),
                 );
               },
@@ -1468,7 +1544,7 @@ class _AttendancePageState extends State<_AttendancePage> {
             ),
             const SizedBox(height: 18),
             Text(
-              'Class ${currentClass.name} • ${currentClass.students.length} students',
+              'Class ${currentClass.name} ΓÇó ${currentClass.students.length} students',
               style: const TextStyle(
                 fontSize: 17,
                 fontWeight: FontWeight.bold,
@@ -2018,7 +2094,7 @@ class _NotificationsPageState extends State<_NotificationsPage> {
                         ),
                   title: Text(item.message),
                   subtitle: Text(
-                    'EduTrack • ${_formatDateTime(item.createdAt)}',
+                    'EduTrack ΓÇó ${_formatDateTime(item.createdAt)}',
                   ),
                   trailing: _selectionMode
                       ? null
@@ -2602,6 +2678,7 @@ class _Assignment {
   final String className;
   final DateTime deadline;
   final int reminderDays;
+  final List<PlatformFile> attachments;
 
   _Assignment({
     required this.title,
@@ -2609,6 +2686,7 @@ class _Assignment {
     required this.className,
     required this.deadline,
     required this.reminderDays,
+    this.attachments = const [],
   });
 }
 

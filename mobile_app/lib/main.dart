@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'staff_workspace.dart';
 import 'admin_workspace.dart';
 
@@ -252,6 +253,7 @@ class DashboardScreen extends StatefulWidget {
 }
 
 class _DashboardScreenState extends State<DashboardScreen> {
+  bool _exitDialogOpen = false;
   String active = 'Dashboard';
   int bottomIndex = 0;
   DateTime? selectedAttendanceDate;
@@ -300,6 +302,33 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   void openPage(String page) {
     setState(() => active = page);
+  }
+
+  Future<void> _handleDashboardBack() async {
+    if (!mounted) return;
+    if (active != 'Dashboard') {
+      setState(() { active = 'Dashboard'; bottomIndex = 0; });
+      return;
+    }
+    if (_exitDialogOpen) return;
+    _exitDialogOpen = true;
+    try {
+      final shouldExit = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Exit EduTrack?'),
+          content: const Text('Do you want to close the app? You will remain signed in if you cancel.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('Exit')),
+          ],
+        ),
+      );
+      if (shouldExit == true && mounted) await SystemNavigator.pop();
+    } finally {
+      _exitDialogOpen = false;
+    }
   }
 
   void logout() {
@@ -1601,7 +1630,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
         ? (active == 'Dashboard' ? 'EduTrack' : active)
         : (active == 'Dashboard' ? '${widget.role} Dashboard' : active);
 
-    return Scaffold(
+    return PopScope<Object?>(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop) _handleDashboardBack();
+      },
+      child: Scaffold(
       drawer: isStudent
           ? null
           : Drawer(
@@ -1710,6 +1744,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
               ],
             )
           : null,
+      ),
     );
   }
 }
