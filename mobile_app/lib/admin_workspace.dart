@@ -73,6 +73,7 @@ class AdminWorkspaceScreen extends StatefulWidget {
 }
 
 class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
+  bool _exitDialogOpen = false;
   int _tab = 0;
   String _page = 'Home';
   String _password = '';
@@ -164,18 +165,25 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
   Future<void> _handleSystemBack() async {
     if (!mounted) return;
     if (_isNested) { _goBack(); return; }
-    final shouldExit = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Exit EduTrack?'),
-        content: const Text('Do you want to close the app? Cancel to stay signed in.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('Exit')),
-        ],
-      ),
-    );
-    if (shouldExit == true) await SystemNavigator.pop();
+    if (_exitDialogOpen) return;
+    _exitDialogOpen = true;
+    try {
+      final shouldExit = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Exit EduTrack?'),
+          content: const Text('Do you want to close the app? You will remain signed in if you cancel.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('Exit')),
+          ],
+        ),
+      );
+      if (shouldExit == true && mounted) await SystemNavigator.pop();
+    } finally {
+      _exitDialogOpen = false;
+    }
   }
 
   Future<bool> _confirmPassword(String action) async {
