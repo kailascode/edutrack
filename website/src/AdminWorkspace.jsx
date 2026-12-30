@@ -1,5 +1,5 @@
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as XLSX from "xlsx";
 import {
   GraduationCap, Users, UserRound, Building2, Megaphone,
@@ -1525,6 +1525,83 @@ export default function AdminWorkspace({
   ]);
 
   const [deleteAction, setDeleteAction] = useState(null);
+  // Browser Back/Forward navigation for the Admin workspace.
+  const adminHistoryRestoring = useRef(false);
+  const adminPreviousLocation = useRef(null);
+
+  useEffect(() => {
+    const initialLocation = {
+      edutrackAdminWorkspace: true,
+      active: "Home",
+      selectedDepartment: null,
+      selectedBatch: null
+    };
+
+    window.history.pushState(
+      initialLocation,
+      "",
+      window.location.href
+    );
+
+    adminPreviousLocation.current = initialLocation;
+
+    function handleAdminPopState(event) {
+      const location = event.state;
+
+      adminHistoryRestoring.current = true;
+
+      if (location?.edutrackAdminWorkspace) {
+        setActive(location.active || "Home");
+        setSelectedDepartment(location.selectedDepartment || null);
+        setSelectedBatch(location.selectedBatch || null);
+      } else {
+        setActive("Home");
+        setSelectedDepartment(null);
+        setSelectedBatch(null);
+      }
+    }
+
+    window.addEventListener("popstate", handleAdminPopState);
+
+    return () => {
+      window.removeEventListener("popstate", handleAdminPopState);
+    };
+  }, []);
+
+  // Save each Admin navigation state, including department and batch selection.
+  useEffect(() => {
+    const currentLocation = {
+      edutrackAdminWorkspace: true,
+      active,
+      selectedDepartment,
+      selectedBatch
+    };
+
+    if (adminHistoryRestoring.current) {
+      adminHistoryRestoring.current = false;
+      adminPreviousLocation.current = currentLocation;
+      return;
+    }
+
+    const previous = adminPreviousLocation.current;
+
+    if (!previous) {
+      adminPreviousLocation.current = currentLocation;
+      return;
+    }
+
+    if (JSON.stringify(previous) === JSON.stringify(currentLocation)) {
+      return;
+    }
+
+    window.history.pushState(
+      currentLocation,
+      "",
+      window.location.href
+    );
+
+    adminPreviousLocation.current = currentLocation;
+  }, [active, selectedDepartment, selectedBatch]);
 
   function addEvent(title) {
     setEvents(old => [
@@ -2310,26 +2387,7 @@ export default function AdminWorkspace({
   }
 
   function handleBack() {
-    if (active === "Department Students" && selectedBatch) {
-      setSelectedBatch(null);
-      return;
-    }
-
-    if (
-      active === "Department Students" ||
-      active === "Department Staff"
-    ) {
-      setActive("Departments");
-      return;
-    }
-
-    if (active === "Departments" && selectedDepartment) {
-      setSelectedDepartment(null);
-      setSelectedBatch(null);
-      return;
-    }
-
-    navigate("Home");
+    window.history.back();
   }
 
   return (
