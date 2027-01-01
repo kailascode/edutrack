@@ -66,6 +66,12 @@ void main(){
       throw StateError('Unexpected $action');
     };
     await mount(tester,'student');
+    expect(find.text('Campus feed'),findsOneWidget);
+    expect(find.byKey(const Key('complaint-body')),findsNothing);
+    expect(find.textContaining('Attach files'),findsNothing);
+    expect(tester.widget<FloatingActionButton>(find.byKey(const Key('new-complaint'))).tooltip,'Add complaint');
+    final plus=tester.getCenter(find.byKey(const Key('new-complaint')));
+    expect(plus.dx,greaterThan(300));expect(plus.dy,greaterThan(850));
     await tester.tap(find.byKey(const Key('new-complaint')));
     await tester.pumpAndSettle();
     final publish=find.byKey(const Key('publish-complaint'));
@@ -93,6 +99,10 @@ void main(){
     await mount(tester,'staff');
     expect(find.byKey(const Key('new-complaint')),findsOneWidget);
     expect(find.text('Your private drafts'),findsOneWidget);
+    expect(find.byKey(const Key('complaint-body')),findsNothing);
+    expect(find.byKey(const ValueKey('complaint-item-mine')),findsNothing);
+    await tester.tap(find.text('Your private drafts'));
+    await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('complaint-item-mine')),findsOneWidget);
     expect(find.byKey(const ValueKey('complaint-item-notmine')),findsNothing);
     await tester.tap(find.byKey(const ValueKey('complaint-item-other')));
