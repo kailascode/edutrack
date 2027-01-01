@@ -706,49 +706,47 @@ export function StaffListManager({
 
       <div className="managed-list">
         {filtered.map(item => (
-          <div className="managed-item" key={item.id}>
-            {!readOnly && <input type="checkbox" checked={selected.includes(item.id)} onChange={() => toggle(item.id)} />}
-            <div className="managed-item-icon">{allowUpload ? <BookOpen /> : title === "Notifications" ? <Bell /> : <Megaphone />}</div>
-            <div className="managed-item-body">
+          <div className="managed-item staff-managed-item" key={item.id}>
+            <div className="staff-managed-leading">
+              {!readOnly && <input type="checkbox" aria-label={`Select ${item.title}`} checked={selected.includes(item.id)} onChange={() => toggle(item.id)} />}
+              <div className="managed-item-icon">{allowUpload || title === "Study Materials" ? <BookOpen /> : title === "Notifications" ? <Bell /> : <Megaphone />}</div>
+            </div>
+            <div className="managed-item-body staff-managed-details">
               <strong>{item.title}</strong>
               <p>{item.description}</p>
               {(item.className || item.subject) && <p className="muted small-text">{item.className}{item.subject ? ` · ${item.subject}` : ""}</p>}
               <span className="muted small-text">{item.date}</span>
 
               {item.files?.length > 0 && (
-                <div className="staff-attachment-list">
+                <div className="staff-attachment-list managed-file-list">
                   {item.files.map((file, index) => (
-                    <span key={`${file.name}-${index}`}>
-                      <Paperclip size={14} />
-                      {file.name} ({formatFileSize(file.size)})
-                    </span>
+                    <div className="managed-file" key={`${file.name}-${index}`}>
+                      <div className="managed-file-details">
+                        <Paperclip size={14} aria-hidden="true" />
+                        <div className="managed-file-text"><span className="managed-file-name">{file.name}</span><span className="muted small-text">({formatFileSize(file.size)})</span></div>
+                      </div>
+                      <div className="material-download-actions managed-file-actions">
+                        {allowPreview && <button type="button" className="secondary" onClick={()=>setPreviewFile(file)} disabled={!file.attachmentId} aria-label={`View ${file.name}`}>View</button>}
+                        <button type="button" className="secondary" onClick={() => downloadMaterial(item, file)} title={`Download ${file.name}`} aria-label={`Download ${file.name}`} disabled={!file.attachmentId}>
+                          <Download size={16} /> Download
+                        </button>
+                      </div>
+                    </div>
                   ))}
+                </div>
+              )}
+              {allowDownload && !item.files?.length && (
+                <div className="material-download-actions managed-file-actions">
+                  <button type="button" className="secondary" onClick={() => downloadMaterial(item)}><Download size={16} /> Download</button>
                 </div>
               )}
             </div>
 
-            {(allowDownload || item.files?.length > 0) && (
-              <div className="material-download-actions">
-                {item.files?.length > 0 ? (
-                  item.files.map((file, index) => (
-                    <div key={`${file.name}-${index}`} style={{display:"flex",gap:6,flexWrap:"wrap"}}>
-                      {allowPreview && <button type="button" className="secondary" onClick={()=>setPreviewFile(file)} disabled={!file.attachmentId} aria-label={`View ${file.name}`}>View{item.files.length > 1 ? " "+file.name : ""}</button>}
-                      <button className="secondary" onClick={() => downloadMaterial(item, file)} title={`Download ${file.name}`}>
-                        <Download size={16} /> {item.files.length > 1 ? file.name : "Download"}
-                      </button>
-                    </div>
-                  ))
-                ) : allowDownload ? (
-                  <button className="secondary" onClick={() => downloadMaterial(item)}>
-                    <Download size={16} /> Download
-                  </button>
-                ) : null}
-              </div>
-            )}
-
-            {onSubmitAssignment && item.canSubmit && <button className="secondary" onClick={() => onSubmitAssignment(item)}>Submit work</button>}
-            {onRename && <button type="button" className="secondary" disabled={mutationBusy} onClick={() => { setRenameTarget(item); setRenameTitle(item.title); }}><Edit size={16} /> Edit Name</button>}
-            {!readOnly && <button type="button" className={personalAction === "restore" ? "secondary" : "icon-button danger-text"} title={personalAction === "restore" ? "Restore" : personalAction === "hide" ? "Remove from My List" : "Delete"} aria-label={`${personalAction === "restore" ? "Restore" : personalAction === "hide" ? "Remove" : "Delete"} ${item.title}`} disabled={mutationBusy} onClick={() => requestDelete([item.id])}>{personalAction === "restore" ? "Restore" : <Trash2 size={17} />}</button>}
+            {((onSubmitAssignment && item.canSubmit) || onRename || !readOnly) && <div className="staff-managed-controls">
+              {onSubmitAssignment && item.canSubmit && <button className="secondary" onClick={() => onSubmitAssignment(item)}>Submit work</button>}
+              {onRename && <button type="button" className="secondary" disabled={mutationBusy} onClick={() => { setRenameTarget(item); setRenameTitle(item.title); }}><Edit size={16} /> Edit Name</button>}
+              {!readOnly && <button type="button" className={personalAction === "restore" ? "secondary" : "icon-button danger-text"} title={personalAction === "restore" ? "Restore" : personalAction === "hide" ? "Remove from My List" : "Delete"} aria-label={`${personalAction === "restore" ? "Restore" : personalAction === "hide" ? "Remove" : "Delete"} ${item.title}`} disabled={mutationBusy} onClick={() => requestDelete([item.id])}>{personalAction === "restore" ? "Restore" : <Trash2 size={17} />}</button>}
+            </div>}
           </div>
         ))}
         {filtered.length === 0 && <p className="empty-cell">Nothing here yet.</p>}

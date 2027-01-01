@@ -51,14 +51,35 @@ test('all three authenticated quick-access entries open the Complaint Box and sh
   assert.match(admin,/active === "Complaint Box"\) return <ComplaintBox role="Admin"/);
   const vite=await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
   try{
-    const {default:ComplaintBox,ComplaintListView,ComplaintDetails}=await vite.ssrLoadModule('/src/ComplaintBox.jsx');
+    const {default:ComplaintBox,ComplaintListView,ComplaintDetails,ComplaintFeedHeader,ComplaintComposerDialog}=await vite.ssrLoadModule('/src/ComplaintBox.jsx');
     for(const role of ['Student','Staff']){
       const markup=renderToStaticMarkup(createElement(ComplaintBox,{role}));
-      assert.match(markup,/Post complaint/);assert.match(markup,/not a confidential reporting channel/);
-      assert.match(markup,/visible to all authenticated campus roles/);
+      assert.match(markup,/aria-label="New complaint"/);
+      assert.match(markup,/Campus feed/);
+      assert.doesNotMatch(markup,/Post complaint|complaint-body|Attach media/);
     }
     const adminMarkup=renderToStaticMarkup(createElement(ComplaintBox,{role:'Admin'}));
-    assert.doesNotMatch(adminMarkup,/Post complaint/);assert.match(adminMarkup,/Admin can view and moderate/);
+    assert.doesNotMatch(adminMarkup,/Post complaint|aria-label="New complaint"|complaint-body/);assert.match(adminMarkup,/Admin can view and moderate/);
+    let opened=0;
+    const header=ComplaintFeedHeader({canPost:true,busy:false,loading:false,onRefresh(){},onNewComplaint(){opened++;}});
+    const button=header.props.children[1].props.children[1];
+    assert.equal(button.props["aria-label"],"New complaint");button.props.onClick();assert.equal(opened,1);
+    const composerProps={body:"Public campus issue",onBody(){},files:[],onFiles(){},consent:false,onConsent(){},busy:false,onSubmit(){},onCancel(){}};
+    const composer=renderToStaticMarkup(createElement(ComplaintComposerDialog,composerProps));
+    assert.match(composer,/not a confidential reporting channel/);
+    assert.match(composer,/visible to all authenticated campus roles/);assert.match(composer,/Attach media/);
+    assert.match(composer,/Cancel/);assert.match(composer,/<button[^>]*type="submit"[^>]*disabled=""/);
+    const consented=renderToStaticMarkup(createElement(ComplaintComposerDialog,{...composerProps,consent:true}));
+    assert.doesNotMatch(consented,/<button[^>]*type="submit"[^>]*disabled=""/);
+    const source=await readFile(new URL("../src/ComplaintBox.jsx",import.meta.url),"utf8");
+    assert.match(source,/\[composerOpen,setComposerOpen\]=useState\(false\)/);
+    assert.match(source,/canPost&&composerOpen&&<ComplaintComposerDialog/);
+    assert.match(source,/\[showDrafts,setShowDrafts\]=useState\(false\)/);
+    assert.match(source,/Discard this unsent complaint and selected files/);
+    assert.match(source,/function editComposerBody\(value\)\{setBody\(value\);setConsent\(false\);\}/);
+    assert.match(source,/function selectComposerFiles\(input\)\{\s*setConsent\(false\);/);
+    assert.match(source,/setRetryFiles\(Array.from\(e.target.files\|\|\[\]\)\);setRetryConsent\(false\)/);
+    assert.match(source,/if\(uncertainCreation&&!window\.confirm/);
     const view=complaintView({...sample,body:'<script>not executable</script> '+ 'long '.repeat(90),canDelete:true});
     const list=renderToStaticMarkup(createElement(ComplaintListView,{items:[view],onOpen(){}}));
     assert.match(list,/Student/);assert.match(list,/View details/);assert.doesNotMatch(list,/Private Name|private-owner-id|private@example|internal-record-id|<script>/);

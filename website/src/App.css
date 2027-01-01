@@ -1255,3 +1255,59 @@ td select {
 .complaint-attachment{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:10px 0;border-bottom:1px solid #e5e9f2}
 .complaint-draft-actions,.complaint-progress{display:grid;gap:8px;margin:12px 0;overflow-wrap:anywhere}
 .complaint-progress progress{width:100%}
+
+/* Staff/student academic list: file details and controls live on separate rows,
+   so long names and wide buttons cannot squeeze or overlap the title. */
+.managed-item.staff-managed-item{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:start;gap:12px;min-width:0}
+.staff-managed-leading{display:flex;align-items:center;gap:9px;min-width:0;flex-shrink:0}
+.staff-managed-leading input[type="checkbox"]{width:16px;height:16px;min-width:16px;margin:0;padding:0;flex-shrink:0;accent-color:var(--primary)}
+.staff-managed-details{min-width:0;max-width:100%;overflow-wrap:anywhere}
+.staff-managed-controls{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:6px;min-width:0}
+.staff-managed-controls button{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.managed-file-list{display:grid;gap:9px;margin-top:9px;min-width:0}
+.managed-file{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;min-width:0;max-width:100%}
+.managed-file-details{display:flex;align-items:flex-start;gap:6px;min-width:0}
+.managed-file-details>svg{flex-shrink:0;margin-top:2px}
+.managed-file-text{display:flex;flex-wrap:wrap;align-items:baseline;column-gap:5px;row-gap:2px;min-width:0;max-width:100%}
+.managed-file-name{min-width:0;max-width:100%;overflow-wrap:anywhere}
+.managed-file-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0;max-width:100%;margin-top:2px}
+.managed-file-actions button{max-width:100%;min-width:0;min-height:36px;padding:7px 10px;white-space:normal;overflow-wrap:anywhere}
+.managed-file-actions svg,.staff-managed-controls svg{flex-shrink:0}
+@media(max-width:600px){
+  .managed-item.staff-managed-item{grid-template-columns:auto minmax(0,1fr);gap:8px;padding:14px 0}
+  .staff-managed-leading{gap:6px}
+  .staff-managed-leading .managed-item-icon{width:32px;height:32px;border-radius:8px}
+  .staff-managed-leading .managed-item-icon svg{width:19px;height:19px}
+  .staff-managed-controls{grid-column:2;justify-content:flex-start}
+  .managed-file-actions{width:100%;gap:5px}
+  .managed-file-actions button{padding:7px 9px;font-size:12px}
+}
+
+/* Complaint Box is a feed first; the compose action never covers its content. */
+.complaint-box .complaint-feed-header{align-items:center;gap:8px;margin-bottom:14px}
+.complaint-feed-header>div:first-child{min-width:0}
+.complaint-feed-header h2>svg{flex-shrink:0}
+.complaint-header-actions{display:flex;align-items:center;gap:8px;flex-shrink:0}
+.complaint-refresh-button{width:40px;height:40px;min-height:40px;padding:0;flex-shrink:0;border-radius:50%}
+.complaint-compose-button{width:48px;height:48px;display:grid;place-items:center;flex-shrink:0;color:#fff;background:var(--primary);border:0;border-radius:50%;box-shadow:0 3px 10px #3449a546;cursor:pointer}
+.complaint-compose-button:not(:disabled):hover{background:var(--primary-dark)}
+.complaint-compose-button:focus-visible,.complaint-refresh-button:focus-visible{outline:2px solid var(--primary);outline-offset:3px}
+.complaint-compose-dialog{width:min(92vw,570px);max-width:570px;max-height:min(90vh,90dvh);margin:auto;border:0;box-sizing:border-box}
+.complaint-compose-dialog::backdrop{background:#141d3573}
+.complaint-compose-dialog .complaint-form{margin-bottom:0}
+.complaint-compose-dialog .complaint-form .modal-actions{margin-top:8px;flex-wrap:wrap}
+.complaint-consent{display:flex;flex-direction:row;gap:8px;align-items:flex-start}
+.complaint-consent input[type="checkbox"]{width:auto;margin:4px 0 0;flex-shrink:0}
+.complaint-selected-files{margin:0;padding-left:20px;overflow-wrap:anywhere}
+.complaint-feed-note{margin:0 0 10px}
+.complaint-draft-list{margin:12px 0 20px}
+.complaint-draft-list>button{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+@media(max-width:480px){
+  .complaint-box .complaint-feed-header h2{font-size:19px;gap:5px}
+  .complaint-header-actions{gap:6px}
+  .complaint-refresh-button{width:36px;height:36px;min-height:36px}
+  .complaint-compose-button{width:44px;height:44px}
+  .complaint-compose-dialog{padding:16px}
+  .complaint-compose-dialog .complaint-file-label{max-width:100%}
+  .complaint-compose-dialog .complaint-file-label input{min-width:0;width:100%}
+}

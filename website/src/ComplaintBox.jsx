@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { MessageSquare, Paperclip, Eye, Download, Trash2, RefreshCw, X } from "lucide-react";
+import { MessageSquare, Paperclip, Eye, Download, Trash2, RefreshCw, X, Plus } from "lucide-react";
 import { execute, preparePrivateAttachments, attachPrivateFiles, downloadPrivateAttachment } from "./appwriteClient";
 import MaterialPreview from "./MaterialPreview.jsx";
 import {
@@ -29,7 +29,7 @@ function Progress({progress}){
 }
 
 export function ComplaintDetails({item,busy,progress,message,error,onClose,onDelete,onPreview,onDownload,onResume}){
-  const [retryFiles,setRetryFiles]=useState([]);
+  const [retryFiles,setRetryFiles]=useState([]),[retryConsent,setRetryConsent]=useState(false);
   const missing=Math.max(0,item.expectedAttachments-item.attachments.length);
   return <div className="modal-backdrop"><section className="modal-card complaint-detail" role="dialog" aria-modal="true" aria-labelledby="complaint-detail-title">
     <div className="modal-header"><h2 id="complaint-detail-title">{item.status==="deleting"?"Removal pending":item.status==="draft"?"Private draft":"Complaint details"}</h2><button type="button" className="icon-button" aria-label="Close details" disabled={busy} onClick={onClose}><X/></button></div>
@@ -47,9 +47,10 @@ export function ComplaintDetails({item,busy,progress,message,error,onClose,onDel
     </div>)}
     {item.status==="draft"&&item.isMine&&<div className="complaint-draft-actions">
       <p>Not shared with the campus yet. {missing?("Upload "+missing+" more attachment"+(missing===1?"":"s")+" to publish."):"All expected attachments are present."}</p>
-      {missing>0&&<label>Choose remaining attachments<input type="file" multiple accept={COMPLAINT_FILE_ACCEPT} disabled={busy} onChange={e=>setRetryFiles(Array.from(e.target.files||[]))}/></label>}
+      {missing>0&&<label>Choose remaining attachments<input type="file" multiple accept={COMPLAINT_FILE_ACCEPT} disabled={busy} onChange={e=>{setRetryFiles(Array.from(e.target.files||[]));setRetryConsent(false);}}/></label>}
       {missing>0&&retryFiles.length!==missing&&<p className="muted small-text">Select exactly {missing} file{missing===1?"":"s"}.</p>}
-      <button type="button" className="primary" disabled={busy||retryFiles.length!==missing} onClick={()=>onResume(item,retryFiles)}>{missing?"Upload and publish":"Publish draft"}</button>
+      {missing>0&&<label className="complaint-consent"><input type="checkbox" checked={retryConsent} disabled={busy} onChange={e=>setRetryConsent(e.target.checked)}/><span>I confirm the newly selected attachments contain no private or identifying information and will be visible to all authenticated campus roles.</span></label>}
+      <button type="button" className="primary" disabled={busy||retryFiles.length!==missing||(missing>0&&!retryConsent)} onClick={()=>onResume(item,retryFiles,retryConsent)}>{missing?"Upload and publish":"Publish draft"}</button>
     </div>}
     <Progress progress={progress}/>
     {error&&<p role="alert" className="form-error">{error}</p>}{message&&<p role="status">{message}</p>}
@@ -60,6 +61,46 @@ export function ComplaintDetails({item,busy,progress,message,error,onClose,onDel
   </section></div>;
 }
 
+export function ComplaintFeedHeader({canPost,busy,loading,onRefresh,onNewComplaint}){
+  return <div className="panel-header complaint-feed-header">
+    <div><h2><MessageSquare size={22}/> Complaint Box</h2><p className="muted">Shared campus feedback and concerns.</p></div>
+    <div className="complaint-header-actions">
+      <button type="button" className="complaint-refresh-button secondary" aria-label="Refresh campus feed" title="Refresh campus feed" disabled={busy||loading} onClick={onRefresh}><RefreshCw size={17}/></button>
+      {canPost&&<button type="button" className="complaint-compose-button" aria-label="New complaint" title="New complaint" disabled={busy} onClick={onNewComplaint}><Plus size={25}/></button>}
+    </div>
+  </div>;
+}
+
+export function ComplaintComposerDialog({body,onBody,files,onFiles,consent,onConsent,busy,error,progress,onSubmit,onCancel,inputRef}){
+  const dialogRef=useRef(null);
+  useEffect(()=>{
+    const dialog=dialogRef.current;
+    if(dialog&&!dialog.open)dialog.showModal();
+    return()=>{if(dialog?.open)dialog.close();};
+  },[]);
+  return <dialog ref={dialogRef} className="modal-card complaint-compose-dialog" aria-labelledby="complaint-compose-title" onCancel={event=>{event.preventDefault();if(!busy)onCancel();}}>
+    <div className="modal-header"><h2 id="complaint-compose-title">New complaint</h2><button type="button" className="icon-button" aria-label="Close complaint composer" disabled={busy} onClick={onCancel}><X size={20}/></button></div>
+    <div className="complaint-warning" role="note">{WARNING}</div>
+    <form onSubmit={onSubmit} className="complaint-form">
+      <label htmlFor="complaint-body">Your complaint</label>
+      <textarea id="complaint-body" rows={5} value={body} disabled={busy} maxLength={COMPLAINT_MAX_BODY} onChange={e=>onBody(e.target.value)} placeholder="Describe the campus issue without private or identifying information." required/>
+      <span className="muted small-text">{body.length} / {COMPLAINT_MAX_BODY}</span>
+      <label className="secondary complaint-file-label"><Paperclip size={16}/> Attach media / files (optional)
+        <input ref={inputRef} type="file" multiple accept={COMPLAINT_FILE_ACCEPT} disabled={busy} onChange={e=>onFiles(e.target)}/>
+      </label>
+      <p className="muted small-text">Up to 5 files, up to 50 MB each when enabled by the server. The active size and format limits are checked before posting.</p>
+      {files.length>0&&<ul className="complaint-selected-files">{files.map((file,index)=><li key={index}>{file.name}</li>)}</ul>}
+      <label className="complaint-consent"><input type="checkbox" checked={consent} disabled={busy} onChange={e=>onConsent(e.target.checked)}/><span>I understand that this post and its attachments will be visible to all authenticated campus roles and contain no private or identifying information.</span></label>
+      {error&&<p role="alert" className="form-error">{error}</p>}
+      <Progress progress={progress}/>
+      <div className="modal-actions">
+        <button type="button" className="secondary" disabled={busy} onClick={onCancel}>Cancel</button>
+        <button type="submit" className="primary" disabled={busy||!consent||!body.trim()}>{busy?"Working...":"Post complaint"}</button>
+      </div>
+    </form>
+  </dialog>;
+}
+
 export default function ComplaintBox({role}){
   const canPost=role==="Staff"||role==="Student";
   const [items,setItems]=useState([]), [drafts,setDrafts]=useState([]),[pendingModeration,setPendingModeration]=useState([]);
@@ -67,6 +108,7 @@ export default function ComplaintBox({role}){
   const [busy,setBusy]=useState(false),[body,setBody]=useState(""),[files,setFiles]=useState([]),[consent,setConsent]=useState(false);
   const [error,setError]=useState(""),[message,setMessage]=useState(""),[progress,setProgress]=useState(null);
   const [selected,setSelected]=useState(null),[previewFile,setPreviewFile]=useState(null);
+  const [composerOpen,setComposerOpen]=useState(false),[showDrafts,setShowDrafts]=useState(false),[uncertainCreation,setUncertainCreation]=useState(false);
   const inputRef=useRef(null),operationRef=useRef(false),requestId=useRef(0);
 
   useEffect(()=>{
@@ -102,31 +144,59 @@ export default function ComplaintBox({role}){
   function end(){operationRef.current=false;setBusy(false);setProgress(null);}
   function clearForm(){setBody("");setFiles([]);setConsent(false);if(inputRef.current)inputRef.current.value="";}
 
+  function openComposer(){
+    if(!canPost||operationRef.current)return;
+    setSelected(null);setError(uncertainCreation?"A previous post was not confirmed. Check the campus feed or private drafts before retrying.":"");setComposerOpen(true);
+  }
+  function cancelComposer(){
+    if(operationRef.current)return;
+    if((body.trim()||files.length||consent)&&!window.confirm("Discard this unsent complaint and selected files?"))return;
+    clearForm();setUncertainCreation(false);setError("");setComposerOpen(false);
+  }
+  function editComposerBody(value){setBody(value);setConsent(false);}
+  function selectComposerFiles(input){
+    setConsent(false);
+    const next=Array.from(input.files||[]);
+    if(next.length>COMPLAINT_MAX_FILES){setFiles([]);setError("Select up to five files.");input.value="";return;}
+    setFiles(next);setError("");
+  }
+
   async function post(event){
     event.preventDefault();
     const text=body.trim();
-    if(!canPost||!consent||!text||text.length>COMPLAINT_MAX_BODY||files.length>COMPLAINT_MAX_FILES||!begin())return;
-    let created=false;
+    if(!canPost||!consent||!text||text.length>COMPLAINT_MAX_BODY||files.length>COMPLAINT_MAX_FILES||operationRef.current)return;
+    if(uncertainCreation&&!window.confirm("The earlier post may already exist. Have you checked the campus feed and private drafts before retrying?"))return;
+    if(!begin())return;
+    let created=false,creationAttempted=false;
     try{
       setProgress({phase:"Preparing",percent:null});
       const prepared=await preparePrivateAttachments(prepareComplaintFiles(files),"complaint");
+      creationAttempted=true;
       const response=await send("complaints.create",{body:text,campusVisibleConsent:true,attachmentCount:prepared.length},true);
-      const complaint=complaintView(response.complaint);created=true;clearForm();
+      const complaint=complaintView(response.complaint);created=true;setUncertainCreation(false);clearForm();
       if(complaint.status==="published"&&prepared.length===0)setMessage("Complaint published to the campus feed.");
       else{
         const result=await completeComplaintDraft({send,upload},complaint,prepared,setProgress);
         if(result.published)setMessage("Complaint published with all attachments.");
-        else{setMessage(result.message);setSelected(complaint.id);}
+        else{setMessage(result.message);setShowDrafts(true);setSelected(complaint.id);}
       }
-      refresh();
+      setComposerOpen(false);refresh();
     }catch(e){
-      setMessage(created?"The post was created. Refresh before attempting another post.":("Post creation was not confirmed. Refresh and check the campus feed or Your drafts before retrying. "+e.message));
-      refresh();
+      if(!creationAttempted){
+        setError(e.message);
+      }else{
+        // A create response may be uncertain. Close the editor and reload
+        // authoritative state before allowing the user to retry.
+        setComposerOpen(false);setShowDrafts(true);setUncertainCreation(!created);
+        setMessage(created?"The post was created. Refresh before attempting another post.":("Post creation was not confirmed. Refresh and check the campus feed or Your drafts before retrying. "+e.message));
+        refresh();
+      }
     }finally{end();}
   }
 
-  async function resume(item,retryFiles){
-    if(!canPost||!item.isMine||!begin())return;
+  async function resume(item,retryFiles,retryConsent){
+    const missing=item.expectedAttachments-item.attachments.length;
+    if(!canPost||!item.isMine||(missing>0&&!retryConsent)||!begin())return;
     try{
       setProgress({phase:"Preparing",percent:null});
       const prepared=await preparePrivateAttachments(prepareComplaintFiles(retryFiles,missingComplaintSlots(item)),"complaint");
@@ -154,31 +224,22 @@ export default function ComplaintBox({role}){
   }
   const detail=[...drafts,...pendingModeration,...items].find(item=>item.id===selected);
   return <section className="panel complaint-box">
-    <div className="panel-header"><div><h2><MessageSquare size={22}/> Complaint Box</h2><p className="muted">Shared campus feedback and concerns.</p></div>
-      <button type="button" className="secondary" disabled={busy||loading} onClick={refresh}><RefreshCw size={16}/> Refresh</button></div>
-    <div className="complaint-warning" role="note">{WARNING}</div>
-    {!canPost&&<p className="muted">Admin can view and moderate published complaints; only Staff and Students can post.</p>}
-    {canPost&&<form onSubmit={post} className="complaint-form">
-      <label htmlFor="complaint-body">Your complaint</label>
-      <textarea id="complaint-body" rows={5} value={body} disabled={busy} maxLength={COMPLAINT_MAX_BODY} onChange={e=>setBody(e.target.value)} placeholder="Describe the campus issue without private or identifying information." required/>
-      <span className="muted small-text">{body.length} / {COMPLAINT_MAX_BODY}</span>
-      <label className="secondary complaint-file-label"><Paperclip size={16}/> Attach media / files (optional)
-        <input ref={inputRef} type="file" multiple accept={COMPLAINT_FILE_ACCEPT} disabled={busy} onChange={e=>{const next=Array.from(e.target.files||[]);if(next.length>COMPLAINT_MAX_FILES){setFiles([]);setError("Select up to five files.");e.target.value="";return;}setFiles(next);setError("");}}/>
-      </label>
-      <p className="muted small-text">Up to 5 files; the server checks the supported size and format.</p>
-      {files.length>0&&<ul>{files.map((file,index)=><li key={index}>{file.name}</li>)}</ul>}
-      <label style={{display:"flex",gap:8,alignItems:"flex-start"}}><input style={{width:"auto",marginTop:4,flexShrink:0}} type="checkbox" checked={consent} disabled={busy} onChange={e=>setConsent(e.target.checked)}/><span>I understand that this post and its attachments will be visible to all authenticated campus roles and contain no private or identifying information.</span></label>
-      <button type="submit" className="primary" disabled={busy||!consent||!body.trim()}>{busy?"Working...":"Post complaint"}</button>
-    </form>}
-    {error&&<p role="alert" className="form-error">{error}</p>}
+    <ComplaintFeedHeader canPost={canPost} busy={busy} loading={loading} onRefresh={refresh} onNewComplaint={openComposer}/>
+    {!canPost&&<p className="muted small-text">Admin can view and moderate published complaints; only Staff and Students can post.</p>}
+    {!composerOpen&&error&&<p role="alert" className="form-error">{error}</p>}
     {message&&<p role="status" style={{overflowWrap:"anywhere"}}>{message}</p>}
-    <Progress progress={progress}/>
-    {canPost&&drafts.length>0&&<><h3>Your private drafts and pending removals</h3><ComplaintListView items={drafts} onOpen={setSelected} draft/></>}
+    {!composerOpen&&<Progress progress={progress}/>}
+    {canPost&&drafts.length>0&&<div className="complaint-draft-list">
+      <button type="button" className="secondary" aria-expanded={showDrafts} onClick={()=>setShowDrafts(value=>!value)}>Your private drafts and pending removals ({drafts.length})</button>
+      {showDrafts&&<ComplaintListView items={drafts} onOpen={setSelected} draft/>}
+    </div>}
     {role==="Admin"&&pendingModeration.length>0&&<><h3>Pending moderation removals</h3><ComplaintListView items={pendingModeration} onOpen={setSelected}/></>}
     <h3>Campus feed</h3>
+    <p className="muted small-text complaint-feed-note">Visible to signed-in campus roles · Not confidential</p>
     {loading&&<p role="status">Loading complaints...</p>}
     <ComplaintListView items={items} onOpen={setSelected}/>
     {cursor&&<button type="button" className="secondary" disabled={loading||busy} onClick={loadMore}>Load more</button>}
+    {canPost&&composerOpen&&<ComplaintComposerDialog body={body} onBody={editComposerBody} files={files} onFiles={selectComposerFiles} consent={consent} onConsent={setConsent} busy={busy} error={error} progress={progress} onSubmit={post} onCancel={cancelComposer} inputRef={inputRef}/>}
     {detail&&<ComplaintDetails key={detail.id+":"+detail.status+":"+detail.attachments.length} item={detail} busy={busy} progress={progress} message={message} error={error} onClose={()=>setSelected(null)} onDelete={remove} onPreview={setPreviewFile} onDownload={download} onResume={resume}/>}
     {previewFile&&<MaterialPreview key={previewFile.attachmentId} file={previewFile} onClose={()=>setPreviewFile(null)}/>}
   </section>;
