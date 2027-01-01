@@ -42,6 +42,7 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
   final List<_Material> _materials = [];
   final List<_AttendanceRecord> _attendance = [];
   final List<_StaffNotification> _notifications = [];
+  int get _unreadNotifications => _notifications.where((n)=>!n.isRead).length;
 
   @override
   void initState() {
@@ -74,6 +75,8 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
         );
       }).toList();
       final names = {for(final c in classes) c.id:c.name};
+      var notificationRows=_maps(responses[4]['notifications']);
+      if(_navigationIndex==1)notificationRows=await readVisibleNotifications(notificationRows);
       if (!mounted) return;
       setState(() {
         _classes..clear()..addAll(classes);
@@ -83,7 +86,7 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
           id:_str(r,r'$id'), title:_str(r,'title'), description:_str(r,'content'), className:names[_str(r,'class_id')] ?? '', createdAt:_dateValue(r[r'$createdAt']), attachments:_remoteFiles(r['attachments']))));
         _materials..clear()..addAll(_maps(responses[3]['materials']).map((r)=>_Material(
           id:_str(r,r'$id'), title:_str(r,'title'), className:names[_str(r,'class_id')] ?? '', attachments:_remoteFiles(r['attachments']))));
-        _notifications..clear()..addAll(_maps(responses[4]['notifications']).map((r)=>_StaffNotification(_str(r,'message'),_dateValue(r[r'$createdAt']),_str(r,r'$id'))));
+        _notifications..clear()..addAll(notificationRows.map((r)=>_StaffNotification(_str(r,'message'),_dateValue(r[r'$createdAt']),_str(r,r'$id'),r['is_read']!=false)));
       });
     } catch (e) { if (mounted) _showMessage(context,'Could not sync staff database: $e'); }
     finally { _loadingStaff = false; }
@@ -206,8 +209,8 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
             label: 'Home',
           ),
           NavigationDestination(
-            icon: Badge.count(count:_notifications.length,isLabelVisible:_notifications.isNotEmpty,child:const Icon(Icons.notifications_outlined)),
-            selectedIcon: Badge.count(count:_notifications.length,isLabelVisible:_notifications.isNotEmpty,child:const Icon(Icons.notifications, color: staffBlue)),
+            icon: Badge.count(count:_unreadNotifications,isLabelVisible:_unreadNotifications>0,child:const Icon(Icons.notifications_outlined)),
+            selectedIcon: Badge.count(count:_unreadNotifications,isLabelVisible:_unreadNotifications>0,child:const Icon(Icons.notifications, color: staffBlue)),
             label: 'Notifications',
           ),
           const NavigationDestination(
@@ -255,8 +258,8 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
               ),
             ),
             IconButton(
-              onPressed: () => setState(() => _navigationIndex = 1),
-              icon: Badge.count(count:_notifications.length,isLabelVisible:_notifications.isNotEmpty,child:const Icon(Icons.notifications_none_rounded,color:staffBlue,size:27)),
+              onPressed: () {setState(() => _navigationIndex = 1);_loadStaffData();},
+              icon: Badge.count(count:_unreadNotifications,isLabelVisible:_unreadNotifications>0,child:const Icon(Icons.notifications_none_rounded,color:staffBlue,size:27)),
             ),
           ],
         ),
@@ -476,7 +479,7 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
                   color: color,
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: title=='Notifications' ? Badge.count(count:_notifications.length,isLabelVisible:_notifications.isNotEmpty,child:Icon(icon,color:staffBlue,size:25)) : Icon(icon, color: staffBlue, size: 25),
+                child: title=='Notifications' ? Badge.count(count:_unreadNotifications,isLabelVisible:_unreadNotifications>0,child:Icon(icon,color:staffBlue,size:25)) : Icon(icon, color: staffBlue, size: 25),
               ),
               const SizedBox(height: 12),
               Text(
@@ -3096,7 +3099,8 @@ class _StaffNotification {
   final String message;
   final DateTime createdAt;
 
-  _StaffNotification(this.message, this.createdAt, [this.id = '']);
+  final bool isRead;
+  _StaffNotification(this.message, this.createdAt, [this.id = '',this.isRead=false]);
 }
 
 class _AttendanceRecord {

@@ -52,3 +52,17 @@ Future<bool> changeStudentContentVisibility(BuildContext context,String entityTy
   if(result['updatedCount']!=selection.length||result['entityType']!=entityType||result['hidden']!=hidden||returned is! List||!selection.every(returned.contains))throw StateError('Server did not confirm the entire selection.');
   return true;
 }
+
+/// Read only the fetched, unread inbox records. Failed requests remain unread.
+Future<List<Map<String,dynamic>>> readVisibleNotifications(List<Map<String,dynamic>> rows) async {
+  return Future.wait(rows.map((row) async {
+    final id=row[r'$id'];
+    if(row['is_read']!=false||id is! String||id.isEmpty)return row;
+    try {
+      final result=await EduTrackApi.instance.request('notifications.markRead',payload:{'id':id});
+      final confirmed=result['notification'];
+      if(confirmed is Map&&confirmed[r'$id']==id&&confirmed['is_read']==true)return {...row,'is_read':true};
+    }catch(_){ /* Retry on next open. */ }
+    return row;
+  }));
+}

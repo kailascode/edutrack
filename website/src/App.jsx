@@ -3,6 +3,7 @@ import AdminWorkspace from "./AdminWorkspace";
 import StudentAIChat from "./StudentAIChat";
 import MaterialPreview from "./MaterialPreview.jsx";
 import ComplaintBox from "./ComplaintBox.jsx";
+import { unreadCount, readVisibleNotifications } from "./notificationRead.js";
 import { canRestoreWebsiteSession, markWebsiteSignIn, clearWebsiteSignIn, websiteSessionAccount } from "./websiteSessionMarker.js";
 import useWorkspaceHistory from "./useWorkspaceHistory";
 import * as XLSX from "xlsx";
@@ -1100,6 +1101,7 @@ function StaffTimetable() {
 }
 function StaffWorkspace({ userId, onSignOut }) {
   const [active, setActive] = useState("Home");
+  const notificationPage = useRef(false);
   const [classes, setClasses] = useState([]);
   const [lists, setLists] = useState({ Notifications: [], "Study Materials": [], Notices: [], Assignments: [] });
   const [loadError, setLoadError] = useState("");
@@ -1110,7 +1112,7 @@ function StaffWorkspace({ userId, onSignOut }) {
     Promise.all([
       execute("staff.classes.list", {}, true), execute("staff.assignments.list", {}, true),
       execute("staff.notices.list", {}, true), execute("staff.materials.list", {}, true), execute("notifications.list", {}, true)
-    ]).then(([classData, assignmentData, noticeData, materialData, notificationData]) => {
+    ]).then(async ([classData, assignmentData, noticeData, materialData, notificationData]) => {
       if (cancelled) return;
       const assigned = classData.classes.map(c => ({
         id: c.id, name: c.className, department: c.departmentName, batch: c.academicYear,
@@ -1124,12 +1126,14 @@ function StaffWorkspace({ userId, onSignOut }) {
         subject: assigned.flatMap(c => c.subjectRows).find(s => s.id === row.subject_id)?.name || "",
         files: (row.attachments || []).map(f => ({name: f.file_name, size: f.file_size, fileId: f.file_id, attachmentId: f.$id}))
       });
+      const notificationRows=notificationPage.current?await readVisibleNotifications(notificationData.notifications,execute):notificationData.notifications;
+      if(cancelled)return;
       setClasses(assigned);
       setLists({
         Assignments: assignmentData.assignments.map(row => mapItem(row, row.description)),
         Notices: noticeData.notices.map(row => mapItem(row, row.content)),
         "Study Materials": materialData.materials.map(row => mapItem(row, row.description)),
-        Notifications: notificationData.notifications.map(row => mapItem(row, row.message))
+        Notifications: notificationRows.map(row => ({...mapItem(row,row.message),is_read:row.is_read}))
       });
       setLoadError(""); setLoading(false);
     }).catch(error => { if (!cancelled) { setLoadError(error.message); setLoading(false); } });
@@ -1174,6 +1178,7 @@ function StaffWorkspace({ userId, onSignOut }) {
   const openPage = useWorkspaceHistory("staff", [...quickTiles.map(([name])=>name),"Timetable","Students","AI Assistant"], page => {
     setActive(page);
     window.scrollTo?.({ top: 0, behavior: "smooth" });
+    notificationPage.current=page==="Notifications";
     if(page==="Home"||page==="Notifications") refreshStaff();
   });
 
@@ -1282,7 +1287,7 @@ function StaffWorkspace({ userId, onSignOut }) {
           <div className="student-tile-grid">
             {quickTiles.map(([name, IconComponent]) => (
               <button className="student-tile" key={name} onClick={() => openPage(name)}>
-                <div className="module-icon"><IconComponent size={26} />{name==="Notifications"&&lists.Notifications.length>0&&<span className="notification-count" aria-label={lists.Notifications.length+" notifications"}>{lists.Notifications.length}</span>}</div>
+                <div className="module-icon"><IconComponent size={26} />{name==="Notifications"&&unreadCount(lists.Notifications)>0&&<span className="notification-count" aria-label={unreadCount(lists.Notifications)+" notifications"}>{unreadCount(lists.Notifications)}</span>}</div>
                 <strong>{name}</strong><span>Open section</span>
               </button>
             ))}
@@ -1350,6 +1355,7 @@ function StudentWorkspace({ userId, onSignOut }) {
   const [loading, setLoading] = useState(true);
   const [reload, setReload] = useState(0);
   const submitting = useRef(false);
+  const notificationPage = useRef(false);
   useEffect(() => {
     let cancelled = false;
     const mapItem = (row, description, extra = {}) => ({
@@ -1367,8 +1373,10 @@ function StudentWorkspace({ userId, onSignOut }) {
       execute("student.notices.list", {}, true),
       execute("notifications.list", {}, true),
       execute("student.content.hidden.list",{},true).catch(()=>null)
-    ]).then(([dashboard, attendanceData, assignments, materials, notices, notifications, visibility]) => {
+    ]).then(async ([dashboard, attendanceData, assignments, materials, notices, notifications, visibility]) => {
       if (cancelled) return;
+      const notificationRows=notificationPage.current?await readVisibleNotifications(notifications.notifications,execute):notifications.notifications;
+      if(cancelled)return;
       setSummary(dashboard.summary);
       setAttendance(attendanceData);
       setHiddenContent(Array.isArray(visibility?.hidden)?visibility.hidden:null);
@@ -1380,7 +1388,7 @@ function StudentWorkspace({ userId, onSignOut }) {
         ],
         "Study Materials": materials.materials.map(row => mapItem(row, row.description)),
         Notices: notices.notices.map(row => mapItem(row, row.content)),
-        Notifications: notifications.notifications.map(row => mapItem(row, row.message))
+        Notifications: notificationRows.map(row => ({...mapItem(row,row.message),is_read:row.is_read}))
       });
       setLoadError(""); setLoading(false);
     }).catch(error => { if (!cancelled) { setLoadError(error.message); setLoading(false); } });
@@ -1428,6 +1436,7 @@ function StudentWorkspace({ userId, onSignOut }) {
   const openPage = useWorkspaceHistory("student",tiles.map(([name])=>name), page=>{
     setActive(page); setShowHidden(false);
     window.scrollTo?.({ top: 0, behavior: "smooth" });
+    notificationPage.current=page==="Notifications";
     if (page === "Home" || page === "Notifications" || ["Assignments","Study Materials","Notices"].includes(page)) refreshStudent();
   });
   const entityType={"Assignments":"assignment","Study Materials":"study_material","Notices":"notice"}[active];
@@ -1475,7 +1484,7 @@ function StudentWorkspace({ userId, onSignOut }) {
           <div className="student-tile-grid">
             {tiles.map(([name, IconComponent]) => (
               <button className="student-tile" key={name} onClick={() => openPage(name)}>
-                <div className="module-icon"><IconComponent size={26} />{name==="Notifications"&&lists.Notifications.length>0&&<span className="notification-count" aria-label={lists.Notifications.length+" notifications"}>{lists.Notifications.length}</span>}</div>
+                <div className="module-icon"><IconComponent size={26} />{name==="Notifications"&&unreadCount(lists.Notifications)>0&&<span className="notification-count" aria-label={unreadCount(lists.Notifications)+" notifications"}>{unreadCount(lists.Notifications)}</span>}</div>
                 <strong>{name}</strong>
                 <span>Open section</span>
               </button>

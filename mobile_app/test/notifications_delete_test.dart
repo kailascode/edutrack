@@ -11,7 +11,7 @@ void main(){
       tester.view.physicalSize=const Size(430,1000);tester.view.devicePixelRatio=1;
       addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);
       final now=DateTime.now().toIso8601String();
-      var rows=[{r'$id':'n1','title':'Fixture one','message':'Message one',r'$createdAt':now},{r'$id':'n2','title':'Fixture two','message':'Message two',r'$createdAt':now}];
+      var rows=<Map<String,dynamic>>[{r'$id':'n1','title':'Fixture one','message':'Message one','is_read':false,r'$createdAt':now},{r'$id':'n2','title':'Fixture two','message':'Message two','is_read':false,r'$createdAt':now}];
       final saved=<Map<String,dynamic>>[];
       EduTrackApi.debugRequestOverride=(action,payload)async{
         switch(action){
@@ -23,6 +23,8 @@ void main(){
           case 'student.attendance.get':return {'records':[],'subjectStats':[]};
           case 'student.assignments.list':return {'pending':[],'submitted':[],'graded':[]};
           case 'notifications.list':return {'notifications':rows};
+          case 'notifications.markRead':
+            final row=rows.firstWhere((r)=>r[r'$id']==payload['id']);row['is_read']=true;return {'notification':row};
           case 'notifications.delete':
             expect(payload['confirmPassword'],'newly-entered-fixture');saved.add(payload);rows=rows.where((r)=>!(payload['ids'] as List).contains(r[r'$id'])).toList();return {'deletedCount':(payload['ids'] as List).length};
           default:throw StateError('Unexpected $action');
@@ -34,6 +36,8 @@ void main(){
       final tile=find.descendant(of:find.byType(GridView),matching:find.text('Notifications'));
       if(tile.evaluate().isNotEmpty){await tap(tile.first);}else{await tap(find.text('Notifications').first);}
       expect(find.text('Message one'),findsOneWidget);
+      expect(rows.every((row)=>row['is_read']==true),isTrue);
+      expect(rows.length,2,reason:'Opening notifications must not delete history');
       if(role=='Staff'){await tester.longPress(find.text('Message one'));await tester.pumpAndSettle();}
       await tap(find.text('Select All'));
       await tap(find.text('Delete Selected'));

@@ -602,6 +602,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   void _studentMessage(String message){if(mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(message)));}
   @override
   void initState() { super.initState(); _studentCurrentPassword=widget.initialPassword; if(isStudent) _loadStudentData(); }
+  int get _unreadStudentNotifications => _studentNotifications.where((n)=>n['is_read']==false).length;
   Future<void> _loadStudentData() async {
     if(_loadingStudent || !isStudent) return;
     _loadingStudent = true;
@@ -613,6 +614,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
         api.request('student.content.hidden.list').catchError((_) => <String,dynamic>{}),
       ]);
       if(!mounted) return;
+      var notificationRows=_rows(responses[5]['notifications']);
+      if(active=='Notifications')notificationRows=await readVisibleNotifications(notificationRows);
+      if(!mounted)return;
       setState(() {
         _studentSummary=Map<String,dynamic>.from(responses[0]['summary'] as Map? ?? {});
         _studentAttendance=responses[1]; _studentAssignments=responses[2];
@@ -626,7 +630,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             if(type.isNotEmpty&&id.isNotEmpty)_hiddenContent.putIfAbsent(type,()=>{}).add(id);
           }
         }
-        _studentNotifications=_rows(responses[5]['notifications']).where((item)=>!_deletedNotificationIds.contains(_value(item,r'$id'))).toList(); _studentLoaded=true;
+        _studentNotifications=notificationRows.where((item)=>!_deletedNotificationIds.contains(_value(item,r'$id'))).toList(); _studentLoaded=true;
       });
     } catch(e) { if(mounted) _studentMessage('Could not sync academic data: $e'); }
     finally { _loadingStudent=false; }
@@ -999,7 +1003,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             color: const Color(0xFFEEF1FF),
             borderRadius: BorderRadius.circular(12),
           ),
-          child: module.name=="Notifications" && isStudent ? Badge.count(count:_studentNotifications.length,isLabelVisible:_studentNotifications.isNotEmpty,child:Icon(module.icon,color:primaryColor)) : Icon(module.icon, color: primaryColor),
+          child: module.name=="Notifications" && isStudent ? Badge.count(count:_unreadStudentNotifications,isLabelVisible:_unreadStudentNotifications>0,child:Icon(module.icon,color:primaryColor)) : Icon(module.icon, color: primaryColor),
         ),
         title: Text(
           module.name,
@@ -2206,8 +2210,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   label: 'Home',
                 ),
                 NavigationDestination(
-                  icon: Badge.count(count:_studentNotifications.length,isLabelVisible:_studentNotifications.isNotEmpty,child:const Icon(Icons.notifications_outlined)),
-                  selectedIcon: Badge.count(count:_studentNotifications.length,isLabelVisible:_studentNotifications.isNotEmpty,child:const Icon(Icons.notifications)),
+                  icon: Badge.count(count:_unreadStudentNotifications,isLabelVisible:_unreadStudentNotifications>0,child:const Icon(Icons.notifications_outlined)),
+                  selectedIcon: Badge.count(count:_unreadStudentNotifications,isLabelVisible:_unreadStudentNotifications>0,child:const Icon(Icons.notifications)),
                   label: 'Notifications',
                 ),
                 const NavigationDestination(
