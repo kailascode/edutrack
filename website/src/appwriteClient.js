@@ -145,7 +145,7 @@ function missingAccount(error) {
 // This binding is private to the current page module/tab. Never infer identity
 // from shared storage or a stale React workspace. A new sign-in/restore is the
 // only way to bind an account, and every authenticated execution rechecks it.
-export function createEduTrackSessionClient({ account, rawExecute, promptPassword, onSessionChanged = () => {} }) {
+export function createEduTrackSessionClient({ account, rawExecute, promptPassword, confirmSwitch = async () => false, onSessionChanged = () => {} }) {
   let boundAccount = null;
   function clear(expected) {
     if (boundAccount === expected) boundAccount = null;
@@ -207,8 +207,9 @@ export function createEduTrackSessionClient({ account, rawExecute, promptPasswor
     await verify(expected);
     return result.profile;
   }
-  async function restore() {
+  async function restore(expectedUserId) {
     const actual = await account.get();
+    if (expectedUserId && expectedUserId !== actual?.$id) throw sessionChangedError();
     if (boundAccount && boundAccount.id !== actual?.$id) throw invalidate(boundAccount);
     const expected = bind(actual?.$id);
     try { return await readProfile(expected); }
@@ -231,9 +232,19 @@ export function createEduTrackSessionClient({ account, rawExecute, promptPasswor
     try { current = await account.get(); }
     catch (error) { if (!missingAccount(error)) throw error; }
     if (current && current.$id !== wanted) {
-      // Never silently revoke an account used by another tab.
-      if (boundAccount && boundAccount.id !== current.$id) invalidate(boundAccount);
-      throw sessionChangedError("A different EduTrack account is signed in in this browser. Sign out in that account's tab or use a separate private window.");
+      // Switch only after valid credentials, role validation and explicit consent.
+      // Capture the exact session before confirmation, and recheck it afterward.
+      const previous = await account.getSession({ sessionId: "current" });
+      if (!previous?.$id || previous.userId !== current.$id) throw sessionChangedError();
+      if (!await confirmSwitch()) {
+        throw sessionChangedError("A different EduTrack account is signed in. Confirm switching accounts to sign in, or use a private window.");
+      }
+      const actual = await account.get();
+      const now = await account.getSession({ sessionId: "current" });
+      if (actual?.$id !== current.$id || now?.userId !== current.$id || now?.$id !== previous.$id) throw sessionChangedError();
+      await account.deleteSession({ sessionId: previous.$id });
+      if (boundAccount) clear(boundAccount);
+      current = null;
     }
     let created = null, expected = null;
     try {
@@ -288,6 +299,7 @@ const sessionClient = createEduTrackSessionClient({
   account,
   rawExecute: executeRaw,
   promptPassword: requestMutationPassword,
+  confirmSwitch: async () => typeof window !== "undefined" && window.confirm("Switch EduTrack accounts? This signs out the previous account in this browser, including its other tabs. Sign in as the account you just entered?"),
   onSessionChanged: message => {
     if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent(EDU_TRACK_SESSION_CHANGED, { detail: message }));
   },
@@ -301,8 +313,8 @@ export function loginWithId(loginId, password, expectedRole) {
   return sessionClient.login(loginId, password, expectedRole);
 }
 
-export function restoreEduTrackSession() {
-  return sessionClient.restore();
+export function restoreEduTrackSession(expectedUserId) {
+  return sessionClient.restore(expectedUserId);
 }
 
 export function changeEduTrackPassword(newPassword, currentPassword) {

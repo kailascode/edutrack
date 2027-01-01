@@ -3,7 +3,7 @@ import AdminWorkspace from "./AdminWorkspace";
 import StudentAIChat from "./StudentAIChat";
 import MaterialPreview from "./MaterialPreview.jsx";
 import ComplaintBox from "./ComplaintBox.jsx";
-import { canRestoreWebsiteSession, markWebsiteSignIn, clearWebsiteSignIn } from "./websiteSessionMarker.js";
+import { canRestoreWebsiteSession, markWebsiteSignIn, clearWebsiteSignIn, websiteSessionAccount } from "./websiteSessionMarker.js";
 import useWorkspaceHistory from "./useWorkspaceHistory";
 import * as XLSX from "xlsx";
 import { useEffect, useRef, useState } from "react";
@@ -176,7 +176,7 @@ function RequiredPasswordChange({ role, userId, onSave, onSignOut }) {
         if (profile.mustChangePassword !== false || profile.loginId?.toLowerCase() !== userId.toLowerCase() || profile.role?.toLowerCase() !== role.toLowerCase()) {
           throw new Error("Password setup could not be verified. Try signing in again.");
         }
-        markWebsiteSignIn(window);
+        markWebsiteSignIn(window, profile.authUserId);
         onSave(profile);
       }
     } catch (cause) {
@@ -1626,7 +1626,7 @@ export default function App() {
       setRestoring(false);
     }
     window.addEventListener(EDU_TRACK_SESSION_CHANGED,clearStaleWorkspace);
-    Promise.resolve().then(()=>canRestoreWebsiteSession(window)?restoreEduTrackSession():null)
+    Promise.resolve().then(()=>canRestoreWebsiteSession(window)?restoreEduTrackSession(websiteSessionAccount(window)):null)
       .then(profile => {
         if (active && !invalidated && profile) {
           const role = profile.role[0].toUpperCase() + profile.role.slice(1);
@@ -1643,7 +1643,7 @@ export default function App() {
 
   async function login(expectedRole, userId, password) {
     const profile = await loginWithId(userId, password, expectedRole);
-    markWebsiteSignIn(window);
+    markWebsiteSignIn(window, profile.authUserId);
     const role = profile.role[0].toUpperCase() + profile.role.slice(1);
     setSessionNotice("");
     setSession({ role, userId: profile.loginId, profile });

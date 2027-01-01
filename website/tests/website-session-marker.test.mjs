@@ -9,8 +9,8 @@ function fakeBrowser(type='navigate',store=new Map()){
 test('fresh website tab requires manual sign-in; same-tab reload permits existing session verification',()=>{
   const first=fakeBrowser();
   assert.equal(canRestoreWebsiteSession(first),false);
-  markWebsiteSignIn(first);
-  assert.deepEqual([...first.store.values()],['1']);
+  markWebsiteSignIn(first,'test-account');
+  assert.deepEqual([...first.store.values()],['test-account']);
   const reload=fakeBrowser('reload',first.store);
   assert.equal(canRestoreWebsiteSession(reload),true);
   const copied=fakeBrowser('navigate',new Map(first.store));
@@ -21,9 +21,9 @@ test('fresh website tab requires manual sign-in; same-tab reload permits existin
 });
 test('website restoration is gated and signout/session invalidation clear the tab marker',async()=>{
   const src=await readFile(new URL('../src/App.jsx',import.meta.url),'utf8');
-  assert.match(src,/canRestoreWebsiteSession\(window\)\?restoreEduTrackSession\(\):null/);
+  assert.match(src,/canRestoreWebsiteSession\(window\)\?restoreEduTrackSession\(websiteSessionAccount\(window\)\):null/);
   assert.match(src,/invalidated=true;\s*clearWebsiteSignIn\(window\)/);
   assert.match(src,/async function signOut\(\) \{\s*clearWebsiteSignIn\(window\)/);
-  assert.match(src,/const profile = await loginWithId\(userId, password, expectedRole\);\s*markWebsiteSignIn\(window\)/);
+  assert.match(src,/const profile = await loginWithId\(userId, password, expectedRole\);\s*markWebsiteSignIn\(window, profile.authUserId\)/);
   assert.equal(canRestoreWebsiteSession({get sessionStorage(){throw new Error('disabled')}}),false);
 });

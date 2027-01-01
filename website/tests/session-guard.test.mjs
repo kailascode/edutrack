@@ -8,7 +8,7 @@ function failure(code) {
   return error;
 }
 
-function fixture(createClient, initial = 'admin', prompt = async () => assert.fail('Unexpected prompt')) {
+function fixture(createClient, initial = 'admin', prompt = async () => assert.fail('Unexpected prompt'), confirmSwitch = async () => false) {
   const profiles = {
     admin:{authUserId:'admin',role:'admin',loginId:'admin-fixture'},
     staff:{authUserId:'staff',role:'staff',loginId:'staff-fixture'},
@@ -40,7 +40,7 @@ function fixture(createClient, initial = 'admin', prompt = async () => assert.fa
     if(action==='auth.logout')return {loggedOut:true};
     return {ok:true};
   };
-  const client=createClient({account,rawExecute,promptPassword:prompt,onSessionChanged:message=>notices.push(message)});
+  const client=createClient({account,rawExecute,promptPassword:prompt,confirmSwitch,onSessionChanged:message=>notices.push(message)});
   return {client,calls,created,deleted,notices,profiles,getCurrent:()=>current,setCurrent:id=>{current=id;},setCustom:fn=>{custom=fn;}};
 }
 
@@ -92,6 +92,33 @@ test('Web client binds the authenticated account to the page and never revokes a
       assert.deepEqual(await f.client.execute('staff.classes.list',{},true),{ok:true});
       await f.client.logout();
       assert.deepEqual(f.deleted,['s-staff']);
+    });
+
+    await t.test('explicit switch after valid credentials revokes only previous exact browser session',async()=>{
+      const f=fixture(createClient,'admin',undefined,async()=>true);
+      const p=await f.client.login('staff','fixture-password','Staff');
+      assert.equal(p.authUserId,'staff');
+      assert.deepEqual(f.deleted,['s-admin']);
+      assert.deepEqual(f.created,['staff']);
+      assert.equal((await f.client.execute('staff.classes.list',{},true)).ok,true);
+      assert.equal(f.calls.find(c=>c.action==='staff.classes.list').payload.expectedAuthUserId,'staff');
+    });
+
+    await t.test('switch confirmation cannot revoke a session that changed meanwhile',async()=>{
+      let f;
+      f=fixture(createClient,'admin',undefined,async()=>{f.setCurrent('admin2');return true;});
+      await assert.rejects(f.client.login('staff','fixture-password','Staff'),{code:'SESSION_CHANGED'});
+      assert.deepEqual(f.deleted,[]);
+      assert.deepEqual(f.created,[]);
+      assert.equal(f.getCurrent(),'admin2');
+    });
+
+    await t.test('reload cannot restore a different account than the one signed in to that tab',async()=>{
+      const f=fixture(createClient,'staff');
+      await assert.rejects(f.client.restore('admin'),{code:'SESSION_CHANGED'});
+      assert.equal(f.calls.length,0);
+      assert.deepEqual(f.deleted,[]);
+      assert.equal((await f.client.restore('staff')).authUserId,'staff');
     });
 
     await t.test('credential prompt and new account switch do not send a password/mutation retry',async()=>{
