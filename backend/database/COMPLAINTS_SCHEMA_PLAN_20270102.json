@@ -1,0 +1,88 @@
+{
+  "databaseId": "edutrack_db",
+  "table": {
+    "id": "complaints",
+    "rowSecurity": true,
+    "permissions": [],
+    "columns": [
+      {
+        "key": "owner_id",
+        "type": "varchar",
+        "size": 36,
+        "required": true
+      },
+      {
+        "key": "owner_role",
+        "type": "varchar",
+        "size": 10,
+        "required": true
+      },
+      {
+        "key": "body",
+        "type": "varchar",
+        "size": 3000,
+        "required": true
+      },
+      {
+        "key": "status",
+        "type": "varchar",
+        "size": 16,
+        "required": true
+      },
+      {
+        "key": "expected_attachments",
+        "type": "integer",
+        "min": 0,
+        "max": 5,
+        "required": true
+      },
+      {
+        "key": "published_at",
+        "type": "datetime",
+        "required": false
+      }
+    ],
+    "indexes": [
+      {
+        "key": "owner_status",
+        "type": "key",
+        "columns": [
+          "owner_id",
+          "status"
+        ],
+        "orders": [
+          "ASC",
+          "ASC"
+        ]
+      },
+      {
+        "key": "status_created",
+        "type": "key",
+        "columns": [
+          "status",
+          "$createdAt"
+        ],
+        "orders": [
+          "ASC",
+          "DESC"
+        ]
+      }
+    ]
+  },
+  "additiveAttachmentEnum": {
+    "tableId": "file_attachments",
+    "column": "entity_type",
+    "preserve": [
+      "assignment",
+      "submission",
+      "notice",
+      "study_material"
+    ],
+    "append": [
+      "complaint"
+    ],
+    "required": true,
+    "default": null
+  },
+  "visibility": "Active signed-in college accounts only; server-side role-only projection; owner ID is internal authorization metadata, not a public identity."
+}

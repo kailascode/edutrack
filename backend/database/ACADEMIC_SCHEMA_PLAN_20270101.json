@@ -1,0 +1,113 @@
+{
+  "version": "edutrack-academic-self-selection-v1",
+  "databaseId": "edutrack_db",
+  "classSchema": {
+    "addColumns": [
+      {
+        "table": "classes",
+        "key": "admission_batch",
+        "type": "integer",
+        "required": false,
+        "min": 1900,
+        "max": 2199
+      }
+    ],
+    "addIndexes": [
+      {
+        "table": "classes",
+        "key": "idx_classes_dept_admission",
+        "type": "unique",
+        "columns": [
+          "department_id",
+          "admission_batch"
+        ]
+      }
+    ],
+    "tables": [
+      {
+        "id": "staff_class_selections",
+        "name": "Staff Class Selections",
+        "rowSecurity": true,
+        "permissions": [],
+        "columns": [
+          {
+            "key": "staff_id",
+            "type": "varchar",
+            "size": 36,
+            "required": true
+          },
+          {
+            "key": "class_id",
+            "type": "varchar",
+            "size": 36,
+            "required": true
+          },
+          {
+            "key": "is_active",
+            "type": "boolean",
+            "required": true
+          }
+        ],
+        "indexes": [
+          {
+            "key": "staff_class_unique",
+            "type": "unique",
+            "columns": [
+              "staff_id",
+              "class_id"
+            ]
+          },
+          {
+            "key": "idx_staff_selected_active",
+            "type": "key",
+            "columns": [
+              "staff_id",
+              "is_active"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "aiSchemaSeparateApproval": {
+    "tables": [
+      {
+        "id": "student_ai_media_usage",
+        "name": "Student AI Media Usage",
+        "rowSecurity": true,
+        "permissions": [],
+        "columns": [
+          {
+            "key": "student_hash",
+            "type": "varchar",
+            "size": 64,
+            "required": true
+          },
+          {
+            "key": "day_key",
+            "type": "varchar",
+            "size": 10,
+            "required": true
+          },
+          {
+            "key": "slot",
+            "type": "integer",
+            "min": 1,
+            "max": 3,
+            "required": true
+          }
+        ],
+        "indexes": [
+          {
+            "key": "idx_ai_day",
+            "type": "key",
+            "columns": [
+              "day_key"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "safety": "Additive only. No real rows remapped or created by migration. Activate separately after code/UI tests and explicit permission. AI disabled until adult-only/free-tier/privacy confirmation and server-only API key."
+}

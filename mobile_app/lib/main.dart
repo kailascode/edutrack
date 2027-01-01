@@ -2,6 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'staff_workspace.dart';
 import 'admin_workspace.dart';
+import 'edutrack_api.dart';
+import 'notification_actions.dart';
+import 'student_ai_chat.dart';
+import 'material_preview.dart';
+import 'complaint_box.dart';
+import 'package:file_picker/file_picker.dart';
 
 void main() => runApp(const EduTrackApp());
 
@@ -9,10 +15,11 @@ const Color primaryColor = Color(0xFF3449A5);
 const Color backgroundColor = Color(0xFFF5F7FC);
 const Color textColor = Color(0xFF202B45);
 
-final GlobalKey<NavigatorState> rootNavigatorKey = GlobalKey<NavigatorState>();
+final GlobalKey<NavigatorState> rootNavigatorKey = EduTrackApi.navigatorKey;
 
 class EduTrackApp extends StatelessWidget {
-  const EduTrackApp({super.key});
+  const EduTrackApp({super.key,this.restoreOnStart=true});
+  final bool restoreOnStart;
 
   @override
   Widget build(BuildContext context) {
@@ -35,13 +42,25 @@ class EduTrackApp extends StatelessWidget {
           border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
         ),
       ),
-      home: const LoginScreen(),
+      home: LoginScreen(restoreOnStart:restoreOnStart),
     );
   }
 }
 
+// Keeps authentication replaceable in isolated widget tests without changing the live API.
+class LoginAuth {
+  const LoginAuth();
+  Future<Map<String, dynamic>> signIn(String id, String password) => EduTrackApi.instance.signIn(id, password);
+  Future<Map<String, dynamic>> currentProfile() => EduTrackApi.instance.currentProfile();
+  Future<Map<String,dynamic>?> restoreSession()=>EduTrackApi.instance.restoreSession();
+  Future<void> changePassword(String password) => EduTrackApi.instance.changePassword(password);
+  Future<void> signOut() => EduTrackApi.instance.signOut();
+}
+
 class LoginScreen extends StatefulWidget {
-  const LoginScreen({super.key});
+  final LoginAuth auth;
+  final bool restoreOnStart;
+  const LoginScreen({super.key, this.auth = const LoginAuth(),this.restoreOnStart=false});
 
   @override
   State<LoginScreen> createState() => _LoginScreenState();
@@ -52,56 +71,203 @@ class _LoginScreenState extends State<LoginScreen> {
   final userController = TextEditingController();
   final passwordController = TextEditingController();
 
-  void login() {
-    if (userController.text.trim().isEmpty ||
-        passwordController.text.trim().isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please enter User ID and Password.')),
-      );
+  bool _signingIn = false, _restoring = false;
+  String? _firstLoginId;
+  String? _firstLoginRole;
+  String? _newPasswordDraft;
+
+  void _loginMessage(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+  }
+
+  Future<void> _clearLoginSession() async {
+    try {
+      await widget.auth.signOut();
+    } catch (_) {
+      // The previous session may already have expired.
+    }
+  }
+
+  @override
+  void initState(){
+    super.initState();
+    if(widget.restoreOnStart){
+      _restoring=true;
+      WidgetsBinding.instance.addPostFrameCallback((_)=>_restoreExistingSession());
+    }
+  }
+
+  Future<void> _restoreExistingSession()async{
+    if(!mounted)return;
+    try{
+      final profile=await widget.auth.restoreSession();
+      if(!mounted||profile==null)return;
+      final actual=profile['role']?.toString().toLowerCase();
+      final id=profile['loginId']?.toString().trim()??'';
+      if(profile['isActive']!=true||profile['mustChangePassword']!=false||id.isEmpty||!['student','staff','admin'].contains(actual)){
+        await _clearLoginSession();
+        return;
+      }
+      final role=actual![0].toUpperCase()+actual.substring(1);
+      _openWorkspace(role,id,'');
+    }catch(_){if(mounted)await _clearLoginSession();}
+    finally{if(mounted)setState(()=>_restoring=false);}
+  }
+
+  void _openWorkspace(String role,String verifiedId,String enteredPassword){
+    final auth=widget.auth;
+    final navigator=Navigator.of(context,rootNavigator:true);
+    Future<void> logout()async{
+      try{await auth.signOut();}catch(_){}
+      if(navigator.mounted)navigator.pushAndRemoveUntil(MaterialPageRoute<void>(builder:(_)=>const LoginScreen()),(route)=>false);
+    }
+    Navigator.pushReplacement(context,MaterialPageRoute(builder:(_){
+      if(role=='Admin')return AdminWorkspaceScreen(adminId:verifiedId,initialPassword:enteredPassword,onLogout:logout);
+      if(role=='Staff')return StaffWorkspaceScreen(staffId:verifiedId,initialPassword:enteredPassword,onPasswordChanged:(_){},onLogout:logout);
+      return DashboardScreen(role:role,initialPassword:enteredPassword);
+    }));
+  }
+
+  Future<void> login() async {
+    if (_signingIn) return;
+    final enteredId = userController.text.trim();
+    var enteredPassword = passwordController.text;
+    final enteredRole = role;
+    if (enteredId.isEmpty || enteredPassword.isEmpty) {
+      _loginMessage('Please enter User ID and Password.');
       return;
     }
-    Navigator.pushReplacement(
-      context,
-      MaterialPageRoute(
 
-builder: (_) {
-  if (role == 'Admin') {
-    return AdminWorkspaceScreen(
-      adminId: userController.text.trim(),
-      initialPassword: passwordController.text,
-      onLogout: () {
-        rootNavigatorKey.currentState?.pushAndRemoveUntil(
-          MaterialPageRoute<void>(
-            builder: (_) => const LoginScreen(),
-          ),
-          (route) => false,
+    if(_restoring){_loginMessage('Checking your saved session. Please wait.');return;}
+    _signingIn = true;
+    final api = widget.auth;
+    try {
+      // Reuse the existing fields and button for first-login setup. No visual
+      // changes to the original login screen or any workspace are required.
+      if (_firstLoginId != null) {
+        if (enteredId.toLowerCase() != _firstLoginId!.toLowerCase() ||
+            enteredRole != _firstLoginRole) {
+          await _clearLoginSession();
+          _firstLoginId = null;
+          _firstLoginRole = null;
+          _newPasswordDraft = null;
+          passwordController.clear();
+          _loginMessage('Account changed. Enter your login password again.');
+          return;
+        }
+        if (_newPasswordDraft == null) {
+          final validLength = enteredPassword.length >= 8;
+          final validAdmin = enteredRole != 'Admin' ||
+              (RegExp(r'[A-Z]').hasMatch(enteredPassword) &&
+               RegExp(r'[a-z]').hasMatch(enteredPassword) &&
+               RegExp(r'[0-9]').hasMatch(enteredPassword) &&
+               RegExp(r'[^A-Za-z0-9]').hasMatch(enteredPassword));
+          if (!validLength || !validAdmin ||
+              enteredPassword.toLowerCase() == enteredId.toLowerCase()) {
+            _loginMessage(enteredRole == 'Admin'
+                ? 'Choose at least 8 characters with uppercase, lowercase, a number and a symbol. Do not use your login ID.'
+                : 'Choose at least 8 characters, different from your login ID.');
+            return;
+          }
+          _newPasswordDraft = enteredPassword;
+          passwordController.clear();
+          _loginMessage('Confirm your new password in the Password field and tap Sign In.');
+          return;
+        }
+        if (_newPasswordDraft != enteredPassword) {
+          _newPasswordDraft = null;
+          passwordController.clear();
+          _loginMessage('Passwords do not match. Enter your new password again.');
+          return;
+        }
+
+        Map<String, dynamic> profile;
+        try {
+          profile = await api.currentProfile();
+        } catch (_) {
+          _firstLoginId = null;
+          _firstLoginRole = null;
+          _newPasswordDraft = null;
+          await _clearLoginSession();
+          if (mounted) passwordController.clear();
+          _loginMessage('Session expired. Sign in again with your initial password.');
+          return;
+        }
+        if (profile['loginId'].toString().toLowerCase() != enteredId.toLowerCase() ||
+            profile['role']?.toString().toLowerCase() != enteredRole.toLowerCase() ||
+            profile['mustChangePassword'] != true) {
+          _firstLoginId = null;
+          _firstLoginRole = null;
+          _newPasswordDraft = null;
+          await _clearLoginSession();
+          if (mounted) passwordController.clear();
+          _loginMessage('Sign in again to continue.');
+          return;
+        }
+        try {
+          await api.changePassword(enteredPassword);
+        } catch (error) {
+          _newPasswordDraft = null;
+          if (mounted) passwordController.clear();
+          _loginMessage('Could not set password: ${error.toString().replaceFirst('Exception: ', '')}');
+          return;
+        }
+        _firstLoginId = null;
+        _firstLoginRole = null;
+        _newPasswordDraft = null;
+        await _clearLoginSession();
+        if (mounted) passwordController.clear();
+        _loginMessage('Password updated. Sign in with your new password.');
+        return;
+      }
+
+      // A local preview previously accepted every non-empty ID. Always ask
+      // Appwrite to authenticate the registered ID and verify its actual role.
+      await _clearLoginSession();
+      final profile = await api.signIn(enteredId, enteredPassword);
+      if (!mounted) {
+        await _clearLoginSession();
+        return;
+      }
+      final actualRole = profile['role']?.toString().toLowerCase();
+      if (actualRole != enteredRole.toLowerCase()) {
+        await _clearLoginSession();
+        _loginMessage('This ID is not registered for the selected role.');
+        return;
+      }
+      final verifiedId = profile['loginId']?.toString() ?? enteredId;
+      if (profile['mustChangePassword'] == true) {
+        passwordController.clear();
+        if (enteredRole == 'Admin') {
+          // Preserve the existing admin first-login workflow.
+          _firstLoginId = verifiedId;
+          _firstLoginRole = enteredRole;
+          _newPasswordDraft = null;
+          _loginMessage('First login: enter a new password in the Password field, then tap Sign In.');
+          return;
+        }
+        final created = await Navigator.of(context).push<String>(
+          MaterialPageRoute(builder: (_) => FirstLoginPasswordPage(
+            loginId: verifiedId, role: enteredRole, auth: api,
+          )),
         );
-      },
-    );
-  }
-
-  if (role == 'Staff') {
-    return StaffWorkspaceScreen(
-      staffId: userController.text.trim(),
-      initialPassword: passwordController.text,
-      onPasswordChanged: (newPassword) {},
-      onLogout: () {
-        rootNavigatorKey.currentState?.pushAndRemoveUntil(
-          MaterialPageRoute<void>(
-            builder: (_) => const LoginScreen(),
-          ),
-          (route) => false,
-        );
-      },
-    );
-  }
-
-  return DashboardScreen(role: role);
-},
-
-       
-      ),
-    );
+        if (!mounted || created == null) {
+          await _clearLoginSession();
+          return;
+        }
+        enteredPassword = created;
+      }
+      passwordController.clear();
+      _openWorkspace(enteredRole,verifiedId,enteredPassword);
+    } catch (error) {
+      if (_firstLoginId == null) await _clearLoginSession();
+      _loginMessage(error.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      _signingIn = false;
+    }
   }
 
   @override
@@ -185,6 +351,130 @@ builder: (_) {
   }
 }
 
+// First-time staff and student passwords are entered on a dedicated route.
+class FirstLoginPasswordPage extends StatefulWidget {
+  final String loginId, role;
+  final LoginAuth auth;
+  const FirstLoginPasswordPage({super.key, required this.loginId,
+    required this.role, this.auth = const LoginAuth()});
+
+  @override
+  State<FirstLoginPasswordPage> createState() => _FirstLoginPasswordPageState();
+}
+
+class _FirstLoginPasswordPageState extends State<FirstLoginPasswordPage> {
+  final _form = GlobalKey<FormState>();
+  final _password = TextEditingController();
+  final _confirm = TextEditingController();
+  bool _hideNew = true, _hideConfirm = true, _busy = false;
+  String? _error, _savedPassword;
+
+  bool _matches(Map<String, dynamic> profile) =>
+      profile['loginId']?.toString().toLowerCase() == widget.loginId.toLowerCase() &&
+      profile['role']?.toString().toLowerCase() == widget.role.toLowerCase();
+
+  Future<void> _save() async {
+    if (_busy || (_savedPassword == null && !_form.currentState!.validate())) return;
+    setState(() { _busy = true; _error = null; });
+    final auth = widget.auth;
+    final password = _savedPassword ?? _password.text;
+    try {
+      if (_savedPassword == null) {
+        final before = await auth.currentProfile();
+        if (!_matches(before) || before['mustChangePassword'] != true) {
+          throw Exception('Your initial session is no longer valid. Return to sign in.');
+        }
+        await auth.changePassword(password);
+        _savedPassword = password;
+      }
+      // Verify a fresh sign-in with the new password, not just the local form.
+      try { await auth.signOut(); } catch (_) {}
+      final after = await auth.signIn(widget.loginId, password);
+      if (!_matches(after) || after['mustChangePassword'] != false) {
+        throw Exception('Password setup could not be verified. Please try again.');
+      }
+      if (mounted) Navigator.of(context).pop(password);
+    } catch (error) {
+      if (mounted) setState(() {
+        _error = _savedPassword == null
+          ? error.toString().replaceFirst('Exception: ', '')
+          : 'Password saved, but sign-in could not be verified. Tap Retry sign in.';
+      });
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    _password.dispose();
+    _confirm.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope(
+      canPop: !_busy,
+      child: Scaffold(
+        appBar: AppBar(title: const Text('Create Password'), automaticallyImplyLeading: false),
+        body: SafeArea(child: Center(child: SingleChildScrollView(
+          padding: const EdgeInsets.all(28),
+          child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 420),
+            child: Form(key: _form, child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Icon(Icons.lock_reset, size: 70, color: primaryColor),
+                const SizedBox(height: 16),
+                const Text('Create your password', textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 27, fontWeight: FontWeight.bold, color: primaryColor)),
+                const SizedBox(height: 10),
+                Text('Welcome, ${widget.role}. Set a permanent password for your account before continuing.',
+                  textAlign: TextAlign.center, style: const TextStyle(color: textColor)),
+                const SizedBox(height: 28),
+                TextFormField(key: const Key('first-new-password'), controller: _password,
+                  obscureText: _hideNew, enabled: !_busy && _savedPassword == null,
+                  autofillHints: const [AutofillHints.newPassword],
+                  decoration: InputDecoration(labelText: 'New Password', prefixIcon: const Icon(Icons.lock_outline),
+                    suffixIcon: IconButton(tooltip: _hideNew ? 'Show password' : 'Hide password',
+                      icon: Icon(_hideNew ? Icons.visibility_off : Icons.visibility),
+                      onPressed: () => setState(() => _hideNew = !_hideNew))),
+                  validator: (value) {
+                    final password = value ?? '';
+                    if (password.length < 8) return 'Use at least 8 characters.';
+                    if (password.toLowerCase() == widget.loginId.toLowerCase()) return 'Use a password different from your login ID.';
+                    return null;
+                  }),
+                const SizedBox(height: 15),
+                TextFormField(key: const Key('first-confirm-password'), controller: _confirm,
+                  obscureText: _hideConfirm, enabled: !_busy && _savedPassword == null,
+                  autofillHints: const [AutofillHints.newPassword],
+                  decoration: InputDecoration(labelText: 'Confirm Password', prefixIcon: const Icon(Icons.lock_outline),
+                    suffixIcon: IconButton(tooltip: _hideConfirm ? 'Show confirmation' : 'Hide confirmation',
+                      icon: Icon(_hideConfirm ? Icons.visibility_off : Icons.visibility),
+                      onPressed: () => setState(() => _hideConfirm = !_hideConfirm))),
+                  validator: (value) => value != _password.text ? 'Passwords do not match.' : null),
+                const SizedBox(height: 10),
+                const Text('At least 8 characters, different from your login ID.', style: TextStyle(color: Colors.blueGrey, fontSize: 12)),
+                if (_error != null) ...[
+                  const SizedBox(height: 12),
+                  Semantics(liveRegion: true, child: Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error))),
+                ],
+                const SizedBox(height: 24),
+                SizedBox(height: 52, child: FilledButton(onPressed: _busy ? null : _save,
+                  child: _busy ? const SizedBox(height: 22, width: 22, child: CircularProgressIndicator(strokeWidth: 2)) :
+                    Text(_savedPassword == null ? 'Create Password' : 'Retry sign in'))),
+                const SizedBox(height: 10),
+                TextButton(onPressed: _busy ? null : () => Navigator.of(context).pop(), child: const Text('Back to Sign In')),
+              ],
+            )),
+          ),
+        ))),
+      ),
+    );
+  }
+}
+
 class StudentRecord {
   final int id;
   final String name, roll, email, phone, parentPhone, department, batch;
@@ -245,8 +535,8 @@ const studentModules = [
 ];
 
 class DashboardScreen extends StatefulWidget {
-  final String role;
-  const DashboardScreen({super.key, required this.role});
+  final String role, initialPassword;
+  const DashboardScreen({super.key, required this.role, this.initialPassword = ''});
 
   @override
   State<DashboardScreen> createState() => _DashboardScreenState();
@@ -292,6 +582,101 @@ class _DashboardScreenState extends State<DashboardScreen> {
     ),
   ];
 
+  Map<String,dynamic> _studentSummary = {};
+  Map<String,dynamic> _studentAttendance = {};
+  Map<String,dynamic> _studentAssignments = {};
+  List<Map<String,dynamic>> _studentNotices = [], _studentMaterials = [], _studentSubjects = [], _studentNotifications = [];
+  final Map<String,Set<String>> _hiddenContent = {}, _selectedPersonal = {};
+  final Set<String> _showRemoved = {}, _selectingPersonal = {};
+  bool _visibilityReady = false, _changingVisibility = false;
+  final Set<String> _selectedNotifications = {}, _deletedNotificationIds = {};
+  bool _deletingNotifications = false;
+  bool _loadingStudent = false;
+  bool _studentLoaded = false;
+  String _studentCurrentPassword = '';
+  List<Map<String,dynamic>> _rows(dynamic raw) => raw is List ? raw.map((r)=>Map<String,dynamic>.from(r as Map)).toList() : [];
+  String _value(Map<String,dynamic> row,String key) => row[key]?.toString() ?? '';
+  DateTime? _dateOf(dynamic value) => DateTime.tryParse(value?.toString() ?? '')?.toLocal();
+  String _day(DateTime d) => '${d.year}-${d.month.toString().padLeft(2,'0')}-${d.day.toString().padLeft(2,'0')}';
+  List<Map<String,dynamic>> _attendanceFor(DateTime date) => _rows(_studentAttendance['records']).where((r)=>_value(r,'attendance_date').startsWith(_day(date))).toList();
+  void _studentMessage(String message){if(mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(message)));}
+  @override
+  void initState() { super.initState(); _studentCurrentPassword=widget.initialPassword; if(isStudent) _loadStudentData(); }
+  Future<void> _loadStudentData() async {
+    if(_loadingStudent || !isStudent) return;
+    _loadingStudent = true;
+    try {
+      final api=EduTrackApi.instance;
+      final responses=await Future.wait([
+        api.request('student.dashboard'),api.request('student.attendance.get'),api.request('student.assignments.list'),
+        api.request('student.notices.list'),api.request('student.materials.list'),api.request('notifications.list'),
+        api.request('student.content.hidden.list').catchError((_) => <String,dynamic>{}),
+      ]);
+      if(!mounted) return;
+      setState(() {
+        _studentSummary=Map<String,dynamic>.from(responses[0]['summary'] as Map? ?? {});
+        _studentAttendance=responses[1]; _studentAssignments=responses[2];
+        _studentNotices=_rows(responses[3]['notices']); _studentMaterials=_rows(responses[4]['materials']); _studentSubjects=_rows(responses[4]['subjects']);
+        final rawPreferences=responses[6]['hidden'];
+        _visibilityReady=rawPreferences is List;
+        if(_visibilityReady){
+          _hiddenContent.clear();
+          for(final row in _rows(rawPreferences)){
+            final type=_value(row,'entityType'),id=_value(row,'id');
+            if(type.isNotEmpty&&id.isNotEmpty)_hiddenContent.putIfAbsent(type,()=>{}).add(id);
+          }
+        }
+        _studentNotifications=_rows(responses[5]['notifications']).where((item)=>!_deletedNotificationIds.contains(_value(item,r'$id'))).toList(); _studentLoaded=true;
+      });
+    } catch(e) { if(mounted) _studentMessage('Could not sync academic data: $e'); }
+    finally { _loadingStudent=false; }
+  }
+  Map<String,dynamic>? get _upcomingStudentAssignment {
+    final raw=_studentSummary['upcomingAssignment'];
+    return raw is Map ? Map<String,dynamic>.from(raw) : null;
+  }
+  String _dueLabel(dynamic value) {
+    final d=_dateOf(value); return d==null?'No deadline': '${d.day.toString().padLeft(2,'0')}/${d.month.toString().padLeft(2,'0')}/${d.year}';
+  }
+  Future<void> _downloadFiles(dynamic raw) async {
+    final files=_rows(raw);
+    if(files.isEmpty){_studentMessage('No files are attached.');return;}
+    try { for(final file in files) { await EduTrackApi.instance.downloadAttachment(_value(file,r'$id')); } }
+    catch(e){_studentMessage('Download failed: $e');}
+  }
+  Future<void> _submitAssignment(Map<String,dynamic> item) async {
+    final controller=TextEditingController();
+    final files=<PlatformFile>[];
+    try {
+      final save=await showDialog<bool>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,refresh)=>AlertDialog(
+        title:Text(_value(item,'title')),
+        content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+          Text(_value(item,'description')), const SizedBox(height:12),
+          TextField(controller:controller,maxLines:3,decoration:const InputDecoration(labelText:'Submission')),
+          const SizedBox(height:8), OutlinedButton.icon(icon:const Icon(Icons.attach_file),label:const Text('Attach File'),onPressed:()async{
+            final picked=await FilePicker.pickFiles(type:FileType.any);
+            if(ctx.mounted) refresh(()=>files.addAll(picked));
+          }),
+          for(final file in files) Text(file.name),
+        ])),
+        actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Submit'))],
+      )));
+      if(save!=true||!mounted)return;
+      final text=controller.text.trim();
+      if(text.isEmpty&&files.isEmpty){_studentMessage('Enter submission text or attach a file.');return;}
+      final api=EduTrackApi.instance;
+      final prepared=await api.prepareAttachments(files);
+      final response=await api.request('student.assignments.submit',payload:{'assignmentId':_value(item,r'$id'),'submissionText':text,'hasFile':prepared.isNotEmpty,'attachmentCount':prepared.length});
+      final row=Map<String,dynamic>.from(response['submission'] as Map);
+      final grant=response['uploadGrant'];
+      if(prepared.isNotEmpty&&(grant is! String||grant.isEmpty))throw StateError('Submission saved but upload authorization not returned. Update the server or contact your admin; do not resubmit automatically.');
+      final errors=await api.uploadAttachments('submission',_value(row,r'$id'),prepared.map((file)=>{...file,'uploadGrant':grant}).toList());
+      _studentMessage(errors.isEmpty?'Assignment submitted.':'Submission saved; some attachments failed: ${errors.join('; ')}');
+      await _loadStudentData();
+    }catch(e){_studentMessage('Submission not completed: $e');}
+    finally { await Future<void>.delayed(const Duration(milliseconds: 350)); controller.dispose(); }
+  }
+
   bool get isStudent => widget.role == 'Student';
 
   List<ModuleItem> get modules {
@@ -301,7 +686,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   void openPage(String page) {
-    setState(() => active = page);
+    setState(() {active=page; if(isStudent){final index=['Dashboard','Notifications','Study Materials','Settings'].indexOf(page);bottomIndex=index<0?0:index;}});
+    if (isStudent) _loadStudentData();
   }
 
   Future<void> _handleDashboardBack() async {
@@ -331,7 +717,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }
   }
 
-  void logout() {
+  Future<void> logout() async {
+    try { await EduTrackApi.instance.signOut(); } catch (_) {}
+    if (!mounted) return;
     Navigator.pushAndRemoveUntil(
       context,
       MaterialPageRoute(builder: (_) => const LoginScreen()),
@@ -349,6 +737,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         'Settings',
       ][index];
     });
+    if (isStudent) _loadStudentData();
   }
 
   Widget sectionTitle(String title, {String? subtitle}) {
@@ -397,34 +786,34 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
           ),
           const SizedBox(width: 12),
-          const Expanded(
+          Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
+                const Text(
                   'Upcoming deadline',
                   style: TextStyle(
                     fontWeight: FontWeight.bold,
                     color: Color(0xFF965500),
                   ),
                 ),
-                SizedBox(height: 5),
+                const SizedBox(height: 5),
                 Text(
-                  'Data Structures Assignment',
-                  style: TextStyle(
+                  _upcomingStudentAssignment == null ? (_studentLoaded ? 'No pending assignment' : 'Loading assignments') : _value(_upcomingStudentAssignment!, 'title'),
+                  style: const TextStyle(
                     fontWeight: FontWeight.w600,
                     color: textColor,
                   ),
                 ),
-                SizedBox(height: 4),
+                const SizedBox(height: 4),
                 Text(
-                  'Submission date: 13 August',
-                  style: TextStyle(fontSize: 12, color: Colors.black87),
+                  _upcomingStudentAssignment == null ? '' : 'Submission date: ${_dueLabel(_upcomingStudentAssignment!['due_date'])}',
+                  style: const TextStyle(fontSize: 12, color: Colors.black87),
                 ),
-                SizedBox(height: 7),
+                const SizedBox(height: 7),
                 Text(
-                  'Submission pending',
-                  style: TextStyle(
+                  _upcomingStudentAssignment == null ? '' : 'Submission pending',
+                  style: const TextStyle(
                     fontSize: 11,
                     color: Color(0xFFB76A00),
                     fontWeight: FontWeight.bold,
@@ -555,6 +944,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
               const Color(0xFF397EB5),
               onTap: () => openPage('Notices'),
             ),
+            quickAction('Complaint Box', Icons.feedback_outlined, const Color(0xFF7954A1),
+              onTap:()=>Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>const ComplaintBoxScreen(role:'student')))),
           ],
         ),
       ],
@@ -608,7 +999,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             color: const Color(0xFFEEF1FF),
             borderRadius: BorderRadius.circular(12),
           ),
-          child: Icon(module.icon, color: primaryColor),
+          child: module.name=="Notifications" && isStudent ? Badge.count(count:_studentNotifications.length,isLabelVisible:_studentNotifications.isNotEmpty,child:Icon(module.icon,color:primaryColor)) : Icon(module.icon, color: primaryColor),
         ),
         title: Text(
           module.name,
@@ -768,14 +1159,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   color: Colors.white.withValues(alpha: 0.15),
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: const Row(
+                child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(Icons.info_outline, color: Colors.white, size: 17),
-                    SizedBox(width: 8),
+                    const Icon(Icons.info_outline, color: Colors.white, size: 17),
+                    const SizedBox(width: 8),
                     Text(
-                      'Attendance not marked yet',
-                      style: TextStyle(
+                      _attendanceFor(today).isEmpty ? 'Attendance not marked yet' : '${_attendanceFor(today).where((r)=>["present","late","excused"].contains(r["attendance_status"])).length}/${_attendanceFor(today).length} classes attended',
+                      style: const TextStyle(
                         color: Colors.white,
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
@@ -891,6 +1282,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     setState(() {
                       submittedAttendanceDate = selectedAttendanceDate;
                     });
+                    _loadStudentData();
                   },
             icon: const Icon(Icons.search),
             label: const Text(
@@ -907,7 +1299,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
             subtitle: 'Attendance for ${formatDate(submittedAttendanceDate!)}',
           ),
           const SizedBox(height: 12),
-          emptyCard(
+          if (_attendanceFor(submittedAttendanceDate!).isNotEmpty)
+            ..._attendanceFor(submittedAttendanceDate!).map((r)=>Card(color:Colors.white,child:ListTile(title:Text(_value(r,'subjectName')),trailing:statusBadge(_value(r,'attendance_status'),r['attendance_status']=='absent'?Colors.red:Colors.green))))
+          else emptyCard(
             icon: Icons.event_busy_outlined,
             title: 'No Attendance Records',
             message:
@@ -953,7 +1347,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 ],
               ),
               const SizedBox(height: 17),
-              emptyCard(
+              if (_rows(_studentAttendance['subjectStats']).isNotEmpty)
+                ..._rows(_studentAttendance['subjectStats']).map((r)=>ListTile(leading:const Icon(Icons.analytics_outlined,color:primaryColor),title:Text(_value(r,'subjectName')),subtitle:Text('${r['present']}/${r['total']} classes'),trailing:Text('${r['percentage']}%')))
+              else emptyCard(
                 icon: Icons.bar_chart_rounded,
                 title: 'No Subject Records Yet',
                 message:
@@ -994,8 +1390,50 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
+  List<Map<String,dynamic>> _personalItems(String type,List<Map<String,dynamic>> all){
+    final removed=_hiddenContent[type]??<String>{};
+    return all.where((row)=>removed.contains(_value(row,r'$id'))==_showRemoved.contains(type)).toList();
+  }
+  Set<String> _personalSelected(String type)=>_selectedPersonal.putIfAbsent(type,()=>{});
+  Future<void> _changePersonalItems(String type,List<String> ids) async {
+    if(_changingVisibility||!_visibilityReady||ids.isEmpty)return;
+    final hidden=!_showRemoved.contains(type);setState(()=>_changingVisibility=true);
+    try{
+      if(!await changeStudentContentVisibility(context,type,ids,hidden)||!mounted)return;
+      setState((){final set=_hiddenContent.putIfAbsent(type,()=>{});if(hidden){set.addAll(ids);}else{set.removeAll(ids);}_personalSelected(type).clear();});
+      _studentMessage(hidden?'Removed from your list only.':'Restored to your list.');
+    }catch(e){if(mounted){await _loadStudentData();if(mounted)_studentMessage('Personal list update not completed: $e');}}
+    finally{if(mounted)setState(()=>_changingVisibility=false);}
+  }
+  Widget _personalToolbar(String type,List<Map<String,dynamic>> items,{bool material=false}){
+    final visible=items.map((r)=>_value(r,r'$id')).where((id)=>id.isNotEmpty).toSet();
+    final selected=_personalSelected(type).intersection(visible);
+    final restoring=_showRemoved.contains(type);
+    final selectMode=!material||_selectingPersonal.contains(type)||restoring;
+    return Wrap(spacing:8,runSpacing:4,children:[
+      OutlinedButton(onPressed:!_visibilityReady||_changingVisibility?null:()=>setState((){if(restoring){_showRemoved.remove(type);}else{_showRemoved.add(type);}_personalSelected(type).clear();}),child:Text(restoring?'Back to My List':'Show Removed')),
+      if(material&&!restoring)OutlinedButton(onPressed:!_visibilityReady||_changingVisibility?null:()=>setState((){if(selectMode){_selectingPersonal.remove(type);}else{_selectingPersonal.add(type);}_personalSelected(type).clear();}),child:Text(selectMode?'Done Selecting':'Select Materials')),
+      if(selectMode)...[
+      OutlinedButton(onPressed:!_visibilityReady||_changingVisibility||visible.isEmpty?null:()=>setState((){final set=_personalSelected(type);set.clear();if(selected.length!=visible.length)set.addAll(visible);}),child:const Text('Select All')),
+      OutlinedButton(onPressed:_changingVisibility||selected.isEmpty?null:()=>setState(()=>_personalSelected(type).clear()),child:const Text('Cancel Selection')),
+      FilledButton.icon(onPressed:!_visibilityReady||_changingVisibility||selected.isEmpty?null:()=>_changePersonalItems(type,selected.toList()),icon:Icon(restoring?Icons.restore:Icons.delete_outline),label:Text(restoring?'Restore Selected':'Remove Selected')),
+      ],
+      if(!_visibilityReady)const Text('Personal list controls unavailable until synced.'),
+    ]);
+  }
+  Widget _personalCheckbox(String type,Map<String,dynamic> item){
+    final id=_value(item,r'$id');
+    return Checkbox(value:_personalSelected(type).contains(id),onChanged:!_visibilityReady||_changingVisibility||id.isEmpty?null:(checked)=>setState((){final set=_personalSelected(type);if(checked==true)set.add(id);else set.remove(id);}));
+  }
+  Widget _personalAction(String type,Map<String,dynamic> item){
+    final id=_value(item,r'$id'),restore=_showRemoved.contains(type);
+    return IconButton(tooltip:restore?'Restore to My List':'Remove from My List',icon:Icon(restore?Icons.restore:Icons.delete_outline,color:restore?primaryColor:Colors.redAccent),onPressed:!_visibilityReady||_changingVisibility||id.isEmpty?null:()=>_changePersonalItems(type,[id]));
+  }
+
   Widget assignmentsPage() {
+    final items = _personalItems('assignment',[..._rows(_studentAssignments['pending']),..._rows(_studentAssignments['submitted']),..._rows(_studentAssignments['graded'])]);
     return ListView(
+      shrinkWrap:true, physics:const NeverScrollableScrollPhysics(),
       padding: const EdgeInsets.all(16),
       children: [
         const Text(
@@ -1004,11 +1442,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
         ),
         const SizedBox(height: 6),
         const Text(
-          'View your pending assignments.',
+          'View your assignments. Removing an item does not change its deadline or submission status.',
           style: TextStyle(color: Colors.blueGrey),
         ),
-        const SizedBox(height: 20),
-        Container(
+        const SizedBox(height: 12),
+        _personalToolbar('assignment',items),
+        const SizedBox(height: 12),
+        if (items.isNotEmpty)
+          ...items.map((item)=>Card(color:Colors.white,child:ListTile(leading:_personalCheckbox('assignment',item),title:Text(_value(item,'title')),subtitle:Text('${_value(item,'subjectName')}\nDue: ${_dueLabel(item['due_date'])}\n${item['submission'] == null ? 'Pending' : (item['submission'] as Map)['submission_status']}'),onTap:_showRemoved.contains('assignment')?null:()async { if(item['submission']==null||item['allow_resubmission']==true) {await _submitAssignment(item);} else {_studentMessage('Assignment already submitted.');} },trailing:Row(mainAxisSize:MainAxisSize.min,children:[if(_rows(item['attachments']).isNotEmpty)IconButton(icon:const Icon(Icons.download),onPressed:()=>_downloadFiles(item['attachments'])),_personalAction('assignment',item)]))))
+        else Container(
           width: double.infinity,
           padding: const EdgeInsets.all(28),
           decoration: BoxDecoration(
@@ -1038,7 +1480,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   Widget noticesPage() {
-    final notices = <Map<String, String>>[];
+    final notices = _personalItems('notice',_studentNotices);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1047,7 +1489,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
           'College Notices',
           subtitle: 'Important announcements and circulars',
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: 12),
+        _personalToolbar('notice',notices),
+        const SizedBox(height: 12),
         if (notices.isEmpty)
           Container(
             width: double.infinity,
@@ -1078,27 +1522,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
           (notice) => Card(
             color: Colors.white,
             child: ListTile(
-              leading: const Icon(Icons.description, color: primaryColor),
-              title: Text(notice['title'] ?? ''),
-              subtitle: Text(notice['date'] ?? ''),
-              trailing: PopupMenuButton<String>(
-                onSelected: (value) {
-                  if (value == 'delete') {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('Notice removed from your view.'),
-                      ),
-                    );
-                  }
-                },
-                itemBuilder: (_) => const [
-                  PopupMenuItem(
-                    value: 'download',
-                    child: Text('Download Notice'),
-                  ),
-                  PopupMenuItem(value: 'delete', child: Text('Delete Notice')),
-                ],
-              ),
+              leading: _personalCheckbox('notice',notice),
+              title: Text(_value(notice,'title')),
+              subtitle: Text(_dueLabel(notice[r'$createdAt'])),
+              trailing: Row(mainAxisSize:MainAxisSize.min,children:[
+                IconButton(tooltip:'Download Notice',icon:const Icon(Icons.download),onPressed:()=>_downloadFiles(notice['attachments'])),
+                _personalAction('notice',notice),
+              ]),
             ),
           ),
         ),
@@ -1131,14 +1561,29 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
+  Future<void> _deleteNotifications(List<String> ids) async {
+    if(_deletingNotifications || ids.isEmpty)return;
+    setState(()=>_deletingNotifications=true);
+    try{
+      if(!await deletePersonalNotifications(context,ids)||!mounted)return;
+      setState((){_deletedNotificationIds.addAll(ids);_studentNotifications.removeWhere((item)=>ids.contains(_value(item,r'$id')));_selectedNotifications.clear();});
+      _studentMessage('Notifications deleted.');
+      await _loadStudentData();
+    }catch(e){
+      if(mounted){await _loadStudentData();if(mounted){setState(()=>_selectedNotifications.clear());_studentMessage('Could not delete notifications: $e');}}
+    }finally{if(mounted)setState(()=>_deletingNotifications=false);}
+  }
+
   Widget notificationsPage() {
     final now = DateTime.now();
-    final notifications = <Map<String, dynamic>>[];
+    final notifications = _studentNotifications.map((n)=>{...n, 'createdAt':_dateOf(n[r'$createdAt']) ?? now}).toList();
 
     final recentNotifications = notifications.where((item) {
       final createdAt = item['createdAt'] as DateTime;
       return now.difference(createdAt).inHours < 72;
     }).toList();
+    final visibleIds = recentNotifications.map((item)=>_value(item,r'$id')).where((id)=>id.isNotEmpty).toSet();
+    final selected = _selectedNotifications.intersection(visibleIds);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1148,6 +1593,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
           subtitle: 'Everything happening in your academic account',
         ),
         const SizedBox(height: 18),
+        if (visibleIds.isNotEmpty) Wrap(spacing:8,runSpacing:4,children:[
+          OutlinedButton(onPressed:_deletingNotifications?null:()=>setState((){if(selected.length==visibleIds.length){_selectedNotifications.clear();}else{_selectedNotifications..clear()..addAll(visibleIds);}}),child:const Text('Select All')),
+          OutlinedButton(onPressed:_deletingNotifications||selected.isEmpty?null:()=>setState(()=>_selectedNotifications.clear()),child:const Text('Cancel Selection')),
+          FilledButton.icon(onPressed:_deletingNotifications||selected.isEmpty?null:()=>_deleteNotifications(selected.toList()),icon:const Icon(Icons.delete_outline),label:const Text('Delete Selected')),
+        ]),
         if (recentNotifications.isEmpty)
           Container(
             width: double.infinity,
@@ -1183,12 +1633,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
           (item) => Card(
             color: Colors.white,
             child: ListTile(
-              leading: const Icon(
-                Icons.notifications_active,
-                color: primaryColor,
-              ),
-              title: Text(item['title']),
-              subtitle: Text(item['message']),
+              leading: Checkbox(value:selected.contains(_value(item,r'$id')),onChanged:_deletingNotifications||_value(item,r'$id').isEmpty?null:(checked)=>setState((){final id=_value(item,r'$id');if(checked==true){_selectedNotifications.add(id);}else{_selectedNotifications.remove(id);}})),
+              title: Text(_value(item,'title')),
+              subtitle: Text(_value(item,'message')),
+              trailing: IconButton(tooltip:'Delete Notification',icon:const Icon(Icons.delete_outline,color:Colors.redAccent),onPressed:_deletingNotifications||_value(item,r'$id').isEmpty?null:()=>_deleteNotifications([_value(item,r'$id')])),
+              onTap: () async { try { await EduTrackApi.instance.request('notifications.markRead',payload:{'id':_value(item,r'$id')}); await _loadStudentData(); } catch(e){_studentMessage('Could not mark notification read: $e');} },
             ),
           ),
         ),
@@ -1197,7 +1646,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   Widget materialsPage() {
-    final subjects = <String>[];
+    final materialItems=_personalItems('study_material',_studentMaterials);
+    final selecting=_selectingPersonal.contains('study_material')||_showRemoved.contains('study_material');
+    final subjects = _studentSubjects.where((s)=>materialItems.any((m)=>m['subject_id']==s[r'$id'])).map((s)=>_value(s,'subject_name')).toList();
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1206,8 +1657,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
           'Study Materials',
           subtitle: 'Subject-wise notes and learning resources',
         ),
-        const SizedBox(height: 18),
-        if (subjects.isEmpty)
+        const SizedBox(height: 12),
+        _personalToolbar('study_material',materialItems,material:true),
+        const SizedBox(height: 12),
+        if(selecting && materialItems.isNotEmpty)
+          ...materialItems.map((item)=>Card(color:Colors.white,child:ListTile(leading:_personalCheckbox('study_material',item),title:Text(_value(item,'title')),subtitle:Text(_value(item,'subjectName')),trailing:_personalAction('study_material',item)))),
+        if (materialItems.isEmpty)
           Container(
             width: double.infinity,
             padding: const EdgeInsets.all(25),
@@ -1233,7 +1688,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
               ],
             ),
           ),
-        ...subjects.map(
+        if(!selecting) ...subjects.map(
           (subject) => Card(
             color: Colors.white,
             child: ListTile(
@@ -1247,9 +1702,19 @@ class _DashboardScreenState extends State<DashboardScreen> {
               ),
               trailing: const Icon(Icons.chevron_right),
               onTap: () {
-                ScaffoldMessenger.of(
-                  context,
-                ).showSnackBar(SnackBar(content: Text('$subject materials')));
+                final materials=materialItems.where((m)=>_value(m,'subjectName')==subject).toList();
+                showDialog<void>(context:context,builder:(ctx)=>AlertDialog(title:Text(subject),content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+                  for(final item in materials) ListTile(
+                    leading:const Icon(Icons.description,color:primaryColor),
+                    title:Text(_value(item,'title')),
+                    onTap:_rows(item['attachments']).isEmpty?null:()=>previewStudyMaterial(ctx,item['attachments']),
+                    subtitle:Wrap(spacing:4,runSpacing:0,children:[
+                      TextButton.icon(onPressed:_rows(item['attachments']).isEmpty?null:()=>previewStudyMaterial(ctx,item['attachments']),icon:const Icon(Icons.visibility_outlined,size:18),label:const Text('View')),
+                      TextButton.icon(onPressed:_rows(item['attachments']).isEmpty?null:()=>_downloadFiles(item['attachments']),icon:const Icon(Icons.download,size:18),label:const Text('Download')),
+                    ]),
+                    trailing:IconButton(tooltip:'Remove from My List',icon:const Icon(Icons.delete_outline,color:Colors.redAccent),onPressed:!_visibilityReady||_changingVisibility?null:(){Navigator.pop(ctx);_changePersonalItems('study_material',[_value(item,r'$id')]);}),
+                  ),
+                ])),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Close'))]));
               },
             ),
           ),
@@ -1278,7 +1743,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
               Navigator.push(
                 context,
                 MaterialPageRoute(
-                  builder: (_) => const StudentChangePasswordPage(),
+                  builder: (_) => StudentChangePasswordPage(currentPassword:_studentCurrentPassword,onChanged:(value)=>_studentCurrentPassword=value),
                 ),
               );
             },
@@ -1698,7 +2163,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
       appBar: AppBar(
         title: Text(title, style: const TextStyle(fontWeight: FontWeight.bold)),
-        leading: isStudent ? null : null,
+        leading: isStudent && active!='Dashboard' ? IconButton(tooltip:'Back to Home',onPressed:_handleDashboardBack,icon:const Icon(Icons.arrow_back)) : null,
         actions: [
           if (!isStudent)
             IconButton(onPressed: logout, icon: const Icon(Icons.logout)),
@@ -1714,29 +2179,43 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     : adminStaffContent()),
         ),
       ),
+      floatingActionButton: isStudent
+          ? FloatingActionButton(
+              tooltip: 'AI Assistant',
+              shape: const CircleBorder(),
+              backgroundColor: primaryColor,
+              foregroundColor: Colors.white,
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const StudentAIChatScreen(),
+                ),
+              ),
+              child: const Icon(Icons.auto_awesome),
+            )
+          : null,
       bottomNavigationBar: isStudent
           ? NavigationBar(
               selectedIndex: bottomIndex,
               onDestinationSelected: selectBottom,
               backgroundColor: Colors.white,
               indicatorColor: const Color(0xFFEEF1FF),
-              destinations: const [
-                NavigationDestination(
+              destinations: [
+                const NavigationDestination(
                   icon: Icon(Icons.home_outlined),
                   selectedIcon: Icon(Icons.home),
                   label: 'Home',
                 ),
                 NavigationDestination(
-                  icon: Icon(Icons.notifications_outlined),
-                  selectedIcon: Icon(Icons.notifications),
+                  icon: Badge.count(count:_studentNotifications.length,isLabelVisible:_studentNotifications.isNotEmpty,child:const Icon(Icons.notifications_outlined)),
+                  selectedIcon: Badge.count(count:_studentNotifications.length,isLabelVisible:_studentNotifications.isNotEmpty,child:const Icon(Icons.notifications)),
                   label: 'Notifications',
                 ),
-                NavigationDestination(
+                const NavigationDestination(
                   icon: Icon(Icons.menu_book_outlined),
                   selectedIcon: Icon(Icons.menu_book),
                   label: 'Materials',
                 ),
-                NavigationDestination(
+                const NavigationDestination(
                   icon: Icon(Icons.settings_outlined),
                   selectedIcon: Icon(Icons.settings),
                   label: 'Settings',
@@ -2012,7 +2491,9 @@ class _StudentManagementPageState extends State<StudentManagementPage> {
 }
 
 class StudentChangePasswordPage extends StatefulWidget {
-  const StudentChangePasswordPage({super.key});
+  final String currentPassword;
+  final ValueChanged<String>? onChanged;
+  const StudentChangePasswordPage({super.key, this.currentPassword='', this.onChanged});
 
   @override
   State<StudentChangePasswordPage> createState() =>
@@ -2022,26 +2503,34 @@ class StudentChangePasswordPage extends StatefulWidget {
 class _StudentChangePasswordPageState extends State<StudentChangePasswordPage> {
   final _formKey = GlobalKey<FormState>();
   final _studentIdController = TextEditingController();
+  final _currentPasswordController=TextEditingController();
   final _newPasswordController = TextEditingController();
   bool _hidePassword = true;
 
   @override
   void dispose() {
     _studentIdController.dispose();
+    _currentPasswordController.dispose();
     _newPasswordController.dispose();
     super.dispose();
   }
 
-  void _submitPasswordForm() {
-    if (!_formKey.currentState!.validate()) return;
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text(
-          'Form validated. Connect Appwrite authentication to update the password.',
-        ),
-      ),
-    );
+  bool _changingPassword=false;
+  Future<void> _submitPasswordForm() async {
+    if (_changingPassword || !_formKey.currentState!.validate()) return;
+    _changingPassword=true;
+    try {
+      final api=EduTrackApi.instance;
+      final profile=await api.currentProfile();
+      if(profile['role']!='student'||profile['loginId'].toString().trim().toLowerCase()!=_studentIdController.text.trim().toLowerCase()) throw Exception('Student ID does not match this account.');
+      final current=widget.currentPassword.isEmpty?_currentPasswordController.text:widget.currentPassword;
+      if(current.isEmpty)throw Exception('Enter your current password.');
+      final password=_newPasswordController.text;
+      await api.changePassword(password,currentPassword:current);
+      widget.onChanged?.call(password);
+      if(mounted){ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Password updated.')));Navigator.pop(context);}
+    } catch(e){if(mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text('Password not changed: $e')));}
+    finally{_changingPassword=false;}
   }
 
   @override
@@ -2122,6 +2611,7 @@ class _StudentChangePasswordPageState extends State<StudentChangePasswordPage> {
                         },
                       ),
                       const SizedBox(height: 18),
+                      if(widget.currentPassword.isEmpty)...[TextFormField(controller:_currentPasswordController,obscureText:true,decoration:const InputDecoration(labelText:'Current Password',prefixIcon:Icon(Icons.lock_outline)),validator:(value)=>value==null||value.isEmpty?'Enter current password':null),const SizedBox(height:18)],
                       TextFormField(
                         controller: _newPasswordController,
                         obscureText: _hidePassword,

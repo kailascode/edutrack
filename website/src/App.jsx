@@ -1,25 +1,27 @@
-﻿
+
 import AdminWorkspace from "./AdminWorkspace";
-import { useMemo, useState } from "react";
+import StudentAIChat from "./StudentAIChat";
+import MaterialPreview from "./MaterialPreview.jsx";
+import ComplaintBox from "./ComplaintBox.jsx";
+import { canRestoreWebsiteSession, markWebsiteSignIn, clearWebsiteSignIn } from "./websiteSessionMarker.js";
+import useWorkspaceHistory from "./useWorkspaceHistory";
+import * as XLSX from "xlsx";
+import { useEffect, useRef, useState } from "react";
+import {
+  changeEduTrackPassword,
+  execute, preparePrivateAttachments, attachPrivateFiles, downloadPrivateAttachment,
+  loginWithId,
+  logoutEduTrack,
+  restoreEduTrackSession, EDU_TRACK_SESSION_CHANGED,
+} from "./appwriteClient";
 import {
   GraduationCap, LayoutDashboard, Users, School, Building2,
   UserRound, BookOpen, CalendarDays, Bell, LogOut, Menu,
   Plus, Search, Edit, Trash2, X, Megaphone, Settings,
-  ClipboardCheck, FileText, Upload, Check, Bot, Clock,
-  Download, Lock, Eye, EyeOff, Save, Paperclip
+  ClipboardCheck, FileText, Upload, Bot, Clock,
+  Download, Lock, Eye, EyeOff, Save, Paperclip, EllipsisVertical, MessageSquare
 } from "lucide-react";
 import "./App.css";
-
-const initialStudents = [
-  { id: 1, name: "Arun Kumar", roll: "STU001", email: "arun@example.com", phone: "9876543210", parentPhone: "9876500001", department: "CSE", batch: "2024" },
-  { id: 2, name: "Anjali S", roll: "STU002", email: "anjali@example.com", phone: "9876543211", parentPhone: "9876500002", department: "CSE", batch: "2024" },
-  { id: 3, name: "Rahul P", roll: "STU003", email: "rahul@example.com", phone: "9876543212", parentPhone: "9876500003", department: "AML", batch: "2023" }
-];
-
-const initialStaff = [
-  { id: 1, name: "Anitha Teacher", staffId: "STF001", email: "anitha@college.edu", department: "CSE" },
-  { id: 2, name: "Rahul Teacher", staffId: "STF002", email: "rahul@college.edu", department: "AML" }
-];
 
 const initialDepartments = [
   { id: 1, name: "Computer Science and Engineering", code: "CSE", hod: "Dr. Anitha" },
@@ -29,45 +31,6 @@ const initialDepartments = [
 const initialClasses = [
   { id: 1, name: "CSE A", department: "CSE", batch: "2024", subjects: "DS, DBMS, CN", students: 4 },
   { id: 2, name: "AML", department: "AML", batch: "2024", subjects: "ML, AI", students: 3 }
-];
-
-const staffClasses = [
-  {
-    id: "C",
-    name: "C",
-    department: "Computer Science",
-    batch: "2024 - 2028",
-    subjects: ["Data Structures", "Database Management", "Computer Networks"],
-    students: [
-      { name: "Akhil Raj", roll: "C001", email: "akhil@example.com", phone: "9876543210" },
-      { name: "Ananya S", roll: "C002", email: "ananya@example.com", phone: "9876543211" },
-      { name: "Arjun K", roll: "C003", email: "arjun@example.com", phone: "9876543212" },
-      { name: "Devika P", roll: "C004", email: "devika@example.com", phone: "9876543213" }
-    ]
-  },
-  {
-    id: "CA",
-    name: "CA",
-    department: "Computer Science",
-    batch: "2024 - 2028",
-    subjects: ["Artificial Intelligence", "Machine Learning"],
-    students: [
-      { name: "Meera S", roll: "CA001", email: "meera@example.com", phone: "9876543214" },
-      { name: "Nikhil R", roll: "CA002", email: "nikhil@example.com", phone: "9876543215" },
-      { name: "Rahul M", roll: "CA003", email: "rahul@example.com", phone: "9876543216" }
-    ]
-  },
-  {
-    id: "CCB",
-    name: "CCB",
-    department: "Computer Science",
-    batch: "2024 - 2028",
-    subjects: ["Operating Systems", "Software Engineering"],
-    students: [
-      { name: "Aparna V", roll: "CCB001", email: "aparna@example.com", phone: "9876543217" },
-      { name: "Fathima N", roll: "CCB002", email: "fathima@example.com", phone: "9876543218" }
-    ]
-  }
 ];
 
 const adminModules = [
@@ -113,19 +76,29 @@ function Header({ title, userId, onMenu, onSignOut }) {
   );
 }
 
-function Login({ onLogin }) {
+function Login({ onLogin, sessionNotice }) {
   const [role, setRole] = useState("Student");
   const [userId, setUserId] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
 
-  function submit(e) {
+  async function submit(e) {
     e.preventDefault();
-    if (!userId.trim() || !password.trim()) {
-      alert("Please enter your login ID and password.");
+    setError("");
+    if (!userId.trim() || !password) {
+      setError("Please enter your login ID and password.");
       return;
     }
-    onLogin(role, userId.trim());
+    setBusy(true);
+    try {
+      await onLogin(role, userId.trim(), password);
+    } catch (cause) {
+      setError(cause?.message || "Sign in failed. Please try again.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
@@ -141,7 +114,7 @@ function Login({ onLogin }) {
             <option>Staff</option>
             <option>Admin</option>
           </select>
-          <label>{role === "Student" ? "Student ID / Roll Number" : role === "Staff" ? "Staff ID" : "College Code"}</label>
+          <label>{role === "Student" ? "Student ID / Roll Number" : role === "Staff" ? "Staff ID" : "Admin Login ID"}</label>
           <input value={userId} onChange={e => setUserId(e.target.value)} placeholder="Enter your login ID" />
           <label>Password</label>
           <div className="password-field">
@@ -150,14 +123,88 @@ function Login({ onLogin }) {
               {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
             </button>
           </div>
-          <button className="primary full-width" type="submit">Sign In</button>
+          {(error || sessionNotice) && <p className="form-error" role="alert">{error || sessionNotice}</p>}
+          <button className="primary full-width" type="submit" disabled={busy}>{busy ? "Signing in…" : "Sign In"}</button>
         </form>
-        <p className="muted small-text">Frontend preview: connect authentication to your backend before deployment.</p>
+        <p className="muted small-text">Use the login ID provided by your college administrator.</p>
       </div>
     </div>
   );
 }
 
+function RequiredPasswordChange({ role, userId, onSave, onSignOut }) {
+  const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [passwordSaved, setPasswordSaved] = useState(false);
+
+  async function submit(event) {
+    event.preventDefault();
+    setError("");
+    const validAdmin = password.length >= 8
+      && /[A-Z]/.test(password)
+      && /[a-z]/.test(password)
+      && /\d/.test(password)
+      && /[^A-Za-z0-9]/.test(password);
+    if (role === "Admin" ? !validAdmin : password.length < 8) {
+      setError(role === "Admin"
+        ? "Admin passwords must be at least 8 characters and include uppercase, lowercase, a number, and a symbol."
+        : "Use at least 8 characters for your password.");
+      return;
+    }
+    if (role !== "Admin" && password.toLowerCase() === userId.toLowerCase()) {
+      setError("Use a password different from your login ID.");
+      return;
+    }
+    if (password !== confirm) {
+      setError("The passwords do not match.");
+      return;
+    }
+    setBusy(true);
+    try {
+      if (!passwordSaved) {
+        await changeEduTrackPassword(password);
+        setPasswordSaved(true);
+      }
+      if (role === "Admin") {
+        onSave();
+      } else {
+        // Verify a fresh sign-in using the newly saved password before opening the workspace.
+        try { await logoutEduTrack(); } catch { /* Session may already be invalid. */ }
+        const profile = await loginWithId(userId, password, role);
+        if (profile.mustChangePassword !== false || profile.loginId?.toLowerCase() !== userId.toLowerCase() || profile.role?.toLowerCase() !== role.toLowerCase()) {
+          throw new Error("Password setup could not be verified. Try signing in again.");
+        }
+        markWebsiteSignIn(window);
+        onSave(profile);
+      }
+    } catch (cause) {
+      setError(cause?.message || "Password could not be changed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <div className="login-page"><div className="login-card">
+    <div className="login-logo"><Lock size={30} /></div>
+    <h1>{role === "Admin" ? "Change your password" : "Create your password"}</h1>
+    <p className="muted">Set a permanent password before opening your {role} workspace.</p>
+    <form onSubmit={submit}>
+      <label>New password</label>
+      <input type="password" autoComplete="new-password" value={password} disabled={busy || passwordSaved} onChange={event => setPassword(event.target.value)} />
+      <label>Confirm new password</label>
+      <input type="password" autoComplete="new-password" value={confirm} disabled={busy || passwordSaved} onChange={event => setConfirm(event.target.value)} />
+      <p className="muted small-text">{role === "Admin" ? "At least 8 characters with uppercase, lowercase, a number, and a symbol." : "At least 8 characters."}</p>
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <button className="primary full-width" type="submit" disabled={busy}>{busy ? "Saving…" : role === "Admin" ? "Save password" : passwordSaved ? "Retry sign in" : "Create password"}</button>
+    </form>
+    <button className="secondary full-width" type="button" onClick={onSignOut}>Sign out</button>
+  </div></div>;
+}
+
+// Retained legacy layout component for archived screens.
+// eslint-disable-next-line no-unused-vars
 function Sidebar({ role, active, setActive, onSignOut, open }) {
   const modules = role === "Admin" ? adminModules : staffModules;
   return (
@@ -177,6 +224,7 @@ function Sidebar({ role, active, setActive, onSignOut, open }) {
   );
 }
 
+// eslint-disable-next-line no-unused-vars
 function Dashboard({ role, setActive, students, staff, classes }) {
   const stats = [
     ["Total Students", students.length, Users],
@@ -357,6 +405,7 @@ function SettingsPage({ role, userId, onSignOut, resetMode = false }) {
   </div>;
 }
 
+// eslint-disable-next-line no-unused-vars
 function AttendancePage() {
   const [className, setClassName] = useState("CSE A");
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
@@ -416,36 +465,10 @@ function PasswordConfirmModal({ count, onCancel, onConfirm }) {
   );
 }
 
-function downloadMaterial(item, file) {
-  let url;
-  let filename;
-
-  if (file instanceof Blob) {
-    url = URL.createObjectURL(file);
-    filename = file.name || "study-material";
-  } else {
-    const content = [
-      item.title || "Study Material",
-      "",
-      item.description || "No additional description available.",
-      item.subject ? `Subject: ${item.subject}` : "",
-      item.className ? `Class: ${item.className}` : ""
-    ].filter(Boolean).join("\n");
-
-    const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
-    url = URL.createObjectURL(blob);
-    filename = `${(item.title || "study-material").replace(/[^a-z0-9-_]/gi, "_")}.txt`;
-  }
-
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
+async function downloadMaterial(item, file) {
+  try { await downloadPrivateAttachment(file?.attachmentId); }
+  catch (error) { alert("Could not download attachment: " + error.message); }
 }
-
 function formatFileSize(bytes) {
   if (!Number.isFinite(bytes)) return "";
   if (bytes < 1024) return `${bytes} B`;
@@ -454,7 +477,7 @@ function formatFileSize(bytes) {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
-function StaffListManager({
+export function StaffListManager({
   title,
   description,
   items,
@@ -462,18 +485,35 @@ function StaffListManager({
   allowUpload = false,
   allowClass = false,
   allowAdd = true,
-  allowDownload = false
+  allowDownload = false,
+  allowPreview = false,
+  readOnly = false,
+  onSubmitAssignment,
+  classes = [],
+  onPublish,
+  onRename,
+  onDelete,
+  personalAction = null
 }) {
   const [selected, setSelected] = useState([]);
+  const [previewFile, setPreviewFile] = useState(null);
   const [showForm, setShowForm] = useState(false);
   const [search, setSearch] = useState("");
   const [newTitle, setNewTitle] = useState("");
   const [newDescription, setNewDescription] = useState("");
-  const [className, setClassName] = useState("C");
-  const [subject, setSubject] = useState("Data Structures");
+  const [dueDate, setDueDate] = useState("");
+  const publishing = useRef(false);
+  const [publishProgress,setPublishProgress] = useState(null);
+  const [className, setClassName] = useState("");
+  const [subject, setSubject] = useState("");
   const [files, setFiles] = useState([]);
   const [deleteTarget, setDeleteTarget] = useState(null);
+  const [renameTarget, setRenameTarget] = useState(null);
+  const [renameTitle, setRenameTitle] = useState("");
+  const [mutationBusy, setMutationBusy] = useState(false);
+  const materialMutation = useRef(false);
 
+  const currentSelected = selected.filter(id=>items.some(item=>item.id===id));
   const filtered = items.filter(item =>
     `${item.title} ${item.description || ""} ${item.className || ""} ${item.subject || ""}`
       .toLowerCase().includes(search.toLowerCase())
@@ -492,27 +532,20 @@ function StaffListManager({
     setFiles(old => old.filter((_, index) => index !== indexToRemove));
   }
 
-  function addItem(e) {
+  async function addItem(e) {
     e.preventDefault();
-    if (!newTitle.trim()) return;
+    if (publishing.current || !newTitle.trim()) return;
+    if (!onPublish) { alert("This operation is not connected to the database yet."); return; }
 
-    const newItem = {
-      id: Date.now(),
-      title: newTitle.trim(),
-      description: newDescription.trim(),
-      date: new Date().toLocaleDateString(),
-      className,
-      subject,
-      files
-    };
-
-    setItems(old => [newItem, ...old]);
-    setNewTitle("");
-    setNewDescription("");
-    setFiles([]);
-    setShowForm(false);
+    publishing.current = true;
+    setPublishProgress({phase:"Preparing files",percent:null});
+    try {
+      const prepared = await preparePrivateAttachments(files, title === "Study Materials" ? "study_material" : title === "Assignments" ? "assignment" : "notice"); setPublishProgress({phase:"Publishing",percent:null}); const result=await onPublish({ title: newTitle.trim(), description: newDescription.trim(), classId: className, subjectId: subject, dueDate, prepared, onProgress:setPublishProgress });
+      if(result?.attachmentCount<prepared.length) alert("Record saved with "+result.attachmentCount+" of "+prepared.length+" attachments. Do not publish it again as a new record; review the saved record first.");
+      setNewTitle(""); setNewDescription(""); setFiles([]); setDueDate(""); setShowForm(false);
+    } catch (error) { alert("Not saved: " + error.message); }
+    finally { publishing.current = false; setPublishProgress(null); }
   }
-
   function confirmDelete() {
     const ids = deleteTarget.ids;
     setItems(old => old.filter(item => !ids.includes(item.id)));
@@ -520,9 +553,37 @@ function StaffListManager({
     setDeleteTarget(null);
   }
 
-  function requestDelete(ids) {
-    if (!ids.length) return;
-    setDeleteTarget({ ids });
+  async function requestDelete(ids) {
+    if (!ids.length || materialMutation.current) return;
+    if (!onDelete) { setDeleteTarget({ ids }); return; }
+    const message = personalAction === "restore" ? `Restore ${ids.length} selected item(s) to your list?` :
+      personalAction === "hide" ? `Remove ${ids.length} selected item(s) from your list only? Staff records and assignment deadlines stay unchanged.` :
+      title === "Notifications" ? `Permanently delete ${ids.length} selected notification(s) from your own inbox?` :
+      title === "Assignments" ? `Permanently delete ${ids.length} selected assignment(s) and their attachments? Assignments with student submissions are protected; eligible items may be deleted before a protected item stops the request.` :
+      title === "Notices" ? `Permanently delete ${ids.length} selected notice(s) and their attachments? Students will no longer be able to access them.` :
+      `Permanently delete ${ids.length} selected material(s) and their attachments? Students will no longer be able to access them.`;
+    if (!window.confirm(message)) return;
+    materialMutation.current = true; setMutationBusy(true);
+    try {
+      await onDelete(ids);
+      setSelected(old => old.filter(id => !ids.includes(id)));
+    } catch (error) {
+      if (error?.code !== "MUTATION_CANCELLED") alert("Delete not completed: " + error.message);
+    } finally { materialMutation.current = false; setMutationBusy(false); }
+  }
+
+  async function renameMaterial(event) {
+    event.preventDefault();
+    const nextTitle = renameTitle.trim();
+    if (!renameTarget || !nextTitle || !onRename || materialMutation.current) return;
+    if (nextTitle === renameTarget.title) { setRenameTarget(null); return; }
+    materialMutation.current = true; setMutationBusy(true);
+    try {
+      await onRename(renameTarget.id, nextTitle);
+      setRenameTarget(null);
+    } catch (error) {
+      if (error?.code !== "MUTATION_CANCELLED") alert("Rename not completed: " + error.message);
+    } finally { materialMutation.current = false; setMutationBusy(false); }
   }
 
   return (
@@ -530,16 +591,17 @@ function StaffListManager({
       <div className="panel-header">
         <div><h2>{title}</h2><p className="muted">{description}</p></div>
         {allowAdd && (
-          <button className="primary" onClick={() => setShowForm(v => !v)}>
-            <Plus size={17} /> Add New
+          <button className="primary" disabled={!!publishProgress} onClick={() => setShowForm(v => !v)}>
+            <Plus size={17} /> {title === "Study Materials" ? "Upload Study Material" : "Add New"}
           </button>
         )}
       </div>
 
       {allowAdd && showForm && (
         <form className="inline-add-form" onSubmit={addItem}>
-          <input value={newTitle} onChange={e => setNewTitle(e.target.value)} placeholder="Title" required />
-          <input value={newDescription} onChange={e => setNewDescription(e.target.value)} placeholder="Description / details" />
+          <fieldset disabled={!!publishProgress} style={{display:"contents"}}>
+          <input value={newTitle} onChange={e => setNewTitle(e.target.value)} placeholder={title === "Study Materials" ? "Material title" : "Title"} required />
+          {title !== "Study Materials" && <input value={newDescription} onChange={e => setNewDescription(e.target.value)} placeholder="Description / details" />}
 
           {allowClass && (
             <>
@@ -547,23 +609,26 @@ function StaffListManager({
                 <select value={className} onChange={e => {
                   const nextClass = e.target.value;
                   setClassName(nextClass);
-                  const nextSubjects = staffClasses.find(c => c.name === nextClass)?.subjects || [];
-                  setSubject(nextSubjects[0] || "");
+                  const nextSubjects = classes.find(c => c.id === nextClass)?.subjectRows || [];
+                  setSubject(nextSubjects[0]?.id || "");
                 }}>
-                  {staffClasses.map(c => <option key={c.id} value={c.name}>{c.name}</option>)}
+                  <option value="">Select a class</option>
+                  {classes.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
                 </select>
               </label>
 
-              {allowUpload && (
+              {allowUpload && title !== "Notices" && (
                 <label>Subject
                   <select value={subject} onChange={e => setSubject(e.target.value)}>
-                    {(staffClasses.find(c => c.name === className)?.subjects || []).map(s => <option key={s}>{s}</option>)}
+                    <option value="">Select a subject</option>
+                    {(classes.find(c => c.id === className)?.subjectRows || []).map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
                   </select>
                 </label>
               )}
             </>
           )}
 
+          {title === "Assignments" && <label>Due date <input type="datetime-local" value={dueDate} onChange={e => setDueDate(e.target.value)} required /></label>}
           {allowUpload && (
             <div className="staff-upload-area">
               <label className="staff-file-picker">
@@ -573,7 +638,7 @@ function StaffListManager({
                 <input
                   type="file"
                   multiple
-                  accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt,.jpg,.jpeg,.png,.gif,.webp,.mp4,.mov,.avi,.mkv,.mp3,.wav,.m4a"
+                  accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt,.zip,.jpg,.jpeg,.png,.webp,.mp4,.mp3,.m4a"
                   onChange={e => {
                     addSelectedFiles(e.target.files);
                     e.target.value = "";
@@ -582,7 +647,7 @@ function StaffListManager({
               </label>
 
               <p className="muted small-text">
-                Supported: PDF, Word, PowerPoint, Excel, TXT, images, videos and audio.
+                {["Study Materials","Notices"].includes(title) ? "Secure attachments: up to 50 MB per file when enabled by the server." : "Secure attachments: up to 512 KiB per file."} The active limit is checked before upload.
               </p>
 
               {files.length > 0 && (
@@ -616,7 +681,7 @@ function StaffListManager({
           )}
 
           <div className="modal-actions">
-            <button className="primary" type="submit">Publish</button>
+            <button className="primary" type="submit">{publishProgress ? "Publishing…" : "Publish"}</button>
             <button type="button" className="secondary" onClick={() => {
               setShowForm(false);
               setFiles([]);
@@ -624,22 +689,24 @@ function StaffListManager({
               setNewDescription("");
             }}>Cancel</button>
           </div>
+          </fieldset>
+          {publishProgress && <div className="upload-progress" role="status" aria-live="polite"><strong>{publishProgress.phase}{publishProgress.fileName ? " "+publishProgress.index+"/"+publishProgress.total+": "+publishProgress.fileName : "…"}</strong><progress aria-label="File upload progress" max={100} {...(publishProgress.percent == null ? {} : {value:publishProgress.percent})}/><span>{publishProgress.percent==null ? "Please wait…" : publishProgress.percent+"%"}</span></div>}
         </form>
       )}
 
       <div className="list-toolbar">
         <div className="search-box"><Search size={17} /><input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search..." /></div>
-        <div className="selection-actions">
+        <div className="selection-actions" style={readOnly ? { display: "none" } : undefined}>
           <button className="secondary" onClick={() => setSelected(filtered.map(i => i.id))}>Select All</button>
           <button className="secondary" onClick={() => setSelected([])}>Cancel</button>
-          <button className="danger-button" disabled={!selected.length} onClick={() => requestDelete(selected)}><Trash2 size={16} /> Delete Selected</button>
+          <button className="danger-button" disabled={!currentSelected.length || mutationBusy} onClick={() => requestDelete(currentSelected)}><Trash2 size={16} /> {personalAction === "restore" ? "Restore Selected" : personalAction === "hide" ? "Remove Selected" : "Delete Selected"}</button>
         </div>
       </div>
 
       <div className="managed-list">
         {filtered.map(item => (
           <div className="managed-item" key={item.id}>
-            <input type="checkbox" checked={selected.includes(item.id)} onChange={() => toggle(item.id)} />
+            {!readOnly && <input type="checkbox" checked={selected.includes(item.id)} onChange={() => toggle(item.id)} />}
             <div className="managed-item-icon">{allowUpload ? <BookOpen /> : title === "Notifications" ? <Bell /> : <Megaphone />}</div>
             <div className="managed-item-body">
               <strong>{item.title}</strong>
@@ -663,14 +730,12 @@ function StaffListManager({
               <div className="material-download-actions">
                 {item.files?.length > 0 ? (
                   item.files.map((file, index) => (
-                    <button
-                      className="secondary"
-                      key={`${file.name}-${index}`}
-                      onClick={() => downloadMaterial(item, file)}
-                      title={`Download ${file.name}`}
-                    >
-                      <Download size={16} /> {item.files.length > 1 ? file.name : "Download"}
-                    </button>
+                    <div key={`${file.name}-${index}`} style={{display:"flex",gap:6,flexWrap:"wrap"}}>
+                      {allowPreview && <button type="button" className="secondary" onClick={()=>setPreviewFile(file)} disabled={!file.attachmentId} aria-label={`View ${file.name}`}>View{item.files.length > 1 ? " "+file.name : ""}</button>}
+                      <button className="secondary" onClick={() => downloadMaterial(item, file)} title={`Download ${file.name}`}>
+                        <Download size={16} /> {item.files.length > 1 ? file.name : "Download"}
+                      </button>
+                    </div>
                   ))
                 ) : allowDownload ? (
                   <button className="secondary" onClick={() => downloadMaterial(item)}>
@@ -680,77 +745,293 @@ function StaffListManager({
               </div>
             )}
 
-            <button className="icon-button danger-text" title="Delete" onClick={() => requestDelete([item.id])}><Trash2 size={17} /></button>
+            {onSubmitAssignment && item.canSubmit && <button className="secondary" onClick={() => onSubmitAssignment(item)}>Submit work</button>}
+            {onRename && <button type="button" className="secondary" disabled={mutationBusy} onClick={() => { setRenameTarget(item); setRenameTitle(item.title); }}><Edit size={16} /> Edit Name</button>}
+            {!readOnly && <button type="button" className={personalAction === "restore" ? "secondary" : "icon-button danger-text"} title={personalAction === "restore" ? "Restore" : personalAction === "hide" ? "Remove from My List" : "Delete"} aria-label={`${personalAction === "restore" ? "Restore" : personalAction === "hide" ? "Remove" : "Delete"} ${item.title}`} disabled={mutationBusy} onClick={() => requestDelete([item.id])}>{personalAction === "restore" ? "Restore" : <Trash2 size={17} />}</button>}
           </div>
         ))}
         {filtered.length === 0 && <p className="empty-cell">Nothing here yet.</p>}
       </div>
 
+      {previewFile && <MaterialPreview key={previewFile.attachmentId} file={previewFile} onClose={()=>setPreviewFile(null)}/>}
+      {renameTarget && <div className="modal-backdrop"><form className="modal-card" onSubmit={renameMaterial}>
+        <div className="modal-header"><h2>Edit Material Name</h2><button type="button" className="icon-button" disabled={mutationBusy} onClick={()=>setRenameTarget(null)} aria-label="Close"><X/></button></div>
+        <label>Material title<input autoFocus value={renameTitle} maxLength={200} onChange={e=>setRenameTitle(e.target.value)} required disabled={mutationBusy}/></label>
+        <div className="modal-actions"><button type="button" className="secondary" disabled={mutationBusy} onClick={()=>setRenameTarget(null)}>Cancel</button><button className="primary" disabled={mutationBusy || !renameTitle.trim()} type="submit">Save Name</button></div>
+      </form></div>}
       {deleteTarget && <PasswordConfirmModal count={deleteTarget.ids.length} onCancel={() => setDeleteTarget(null)} onConfirm={confirmDelete} />}
     </section>
   );
 }
 
-function StaffAttendance() {
-  const [className, setClassName] = useState("C");
-  const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
-  const [search, setSearch] = useState("");
-  const [saved, setSaved] = useState(false);
-  const [records, setRecords] = useState(() => Object.fromEntries(
-    staffClasses.map(c => [c.name, c.students.map(s => ({ ...s, status: "Present" }))])
-  ));
-
-  const students = records[className] || [];
-  const visible = students.filter(s => `${s.name} ${s.roll}`.toLowerCase().includes(search.toLowerCase()));
-
-  function updateStatus(roll, status) {
-    setRecords(old => ({
-      ...old,
-      [className]: old[className].map(s => s.roll === roll ? { ...s, status } : s)
-    }));
-    setSaved(false);
+// Group by authoritative batch ID, not the displayed year. Existing
+// standalone classes do not have a parent ID, so group those by year.
+ // eslint-disable-next-line react-refresh/only-export-components
+export function groupStaffClassCatalog(classes) {
+  const departments=new Map();
+  for(const item of classes || []) {
+    const deptKey=String(item.departmentCode || item.departmentName || "").trim();
+    if(!deptKey || !item.id) continue;
+    const deptLabel=item.departmentName && item.departmentName!==deptKey ? item.departmentName+" ("+deptKey+")" : deptKey;
+    if(!departments.has(deptKey)) departments.set(deptKey,{key:deptKey,label:deptLabel,batches:new Map(),selectedCount:0});
+    const department=departments.get(deptKey);
+    const year=String(item.academicYear || "Year not listed");
+    const batchKey=item.batchId ? "batch:"+item.batchId : "existing:"+year;
+    const batchLabel=item.batchId ? String(item.batchLabel || year) : "Existing classes · "+year;
+    if(!department.batches.has(batchKey)) department.batches.set(batchKey,{key:batchKey,label:batchLabel,classes:[],selectedCount:0});
+    const batch=department.batches.get(batchKey);
+    batch.classes.push(item);
+    if(item.selected) { batch.selectedCount++;department.selectedCount++; }
   }
-
-  return (
-    <section className="panel">
-      <div className="panel-header"><div><h2>Attendance</h2><p className="muted">Mark and manage attendance for your assigned classes.</p></div></div>
-      <div className="filter-row">
-        <label>Class<select value={className} onChange={e => setClassName(e.target.value)}>{staffClasses.map(c => <option key={c.id}>{c.name}</option>)}</select></label>
-        <label>Date<input type="date" value={date} onChange={e => { setDate(e.target.value); setSaved(false); }} /></label>
-        <div className="search-box"><Search size={17} /><input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search student" /></div>
-      </div>
-      <div className="table-wrap">
-        <table><thead><tr><th>Student</th><th>Student ID</th><th>Attendance</th></tr></thead>
-          <tbody>{visible.map(student => (
-            <tr key={student.roll}>
-              <td>{student.name}</td><td>{student.roll}</td>
-              <td><select value={student.status} onChange={e => updateStatus(student.roll, e.target.value)}><option>Present</option><option>Absent</option></select></td>
-            </tr>
-          ))}</tbody>
-        </table>
-      </div>
-      <button className="primary top-gap" onClick={() => { setSaved(true); alert("Attendance is currently stored only in this page. Connect the backend to save it permanently."); }}><Save size={17} /> Save Attendance</button>
-      {saved && <p className="muted small-text">Attendance preview saved for {className} on {date}.</p>}
-    </section>
-  );
+  return [...departments.values()].sort((a,b)=>a.label.localeCompare(b.label)).map(department=>{
+    const raw=[...department.batches.values()];
+    const batches=raw.map(batch=>({
+      ...batch,
+      label:raw.filter(other=>other.label===batch.label).length>1 ? batch.label+" · "+batch.key.slice(-8) : batch.label,
+      classes:[...batch.classes].sort((a,b)=>String(a.className).localeCompare(String(b.className)) || String(a.classCode).localeCompare(String(b.classCode))),
+    })).sort((a,b)=>a.label.localeCompare(b.label));
+    return {...department,batches};
+  });
 }
 
-function StaffClasses() {
-  const [selectedClass, setSelectedClass] = useState(null);
+export function ClassCatalog({onClose, onChanged, onAdded}) {
+  const [catalog,setCatalog] = useState(null);
+  const [department,setDepartment] = useState("");
+  const [batch,setBatch] = useState("");
+  const [search,setSearch] = useState("");
+  const [error,setError] = useState("");
+  const [busy,setBusy] = useState(false);
+  const [reload,setReload] = useState(0);
+  const departments=groupStaffClassCatalog(catalog);
+  const selectedDepartment=departments.find(item=>item.key===department);
+  const selectedBatch=selectedDepartment?.batches.find(item=>item.key===batch);
+  const visible=(selectedBatch?.classes || []).filter(c=>[c.className,c.classCode].join(" ").toLowerCase().includes(search.trim().toLowerCase()));
+  useEffect(()=>{
+    let cancelled=false;
+    execute("staff.classes.catalog",{},true).then(result=>{if(!cancelled){setCatalog(result.classes);setError("");}})
+      .catch(err=>{if(!cancelled)setError(err.message);});
+    return ()=>{cancelled=true;};
+  },[reload]);
+  function refreshCatalog(){setError("");setCatalog(null);setReload(x=>x+1);}
+  async function choose(item) {
+    if(busy)return;
+    if(item.selected && !window.confirm("Remove this class from My Classes? Its records will not be deleted."))return;
+    setBusy(true);setError("");
+    try{
+      await execute(item.selected?"staff.classes.remove":"staff.classes.select",{classId:item.id},true);
+      onChanged();
+      if(!item.selected && onAdded){onAdded(item.id);return;}
+      refreshCatalog();
+    } catch(err){setError(err.message);} finally{setBusy(false);}
+  }
+  return <div className="modal-backdrop"><div className="modal-card">
+    <div className="modal-header"><h2>Add Class</h2><button className="icon-button" disabled={busy} onClick={onClose}><X/></button></div>
+    <p className="muted">Select a department, then a batch, then a class.</p>
+    <div className="form-grid">
+      <label>Department<select aria-label="Department" value={selectedDepartment?.key || ""} disabled={busy||!catalog} onChange={e=>{setDepartment(e.target.value);setBatch("");setSearch("");}}>
+        <option value="">Select Department</option>{departments.map(d=><option key={d.key} value={d.key}>{d.label}{d.selectedCount ? " ("+d.selectedCount+" added)" : ""}</option>)}
+      </select></label>
+      <label>Batch<select aria-label="Batch" value={selectedBatch?.key || ""} disabled={busy||!selectedDepartment} onChange={e=>{setBatch(e.target.value);setSearch("");}}>
+        <option value="">Select Batch</option>{(selectedDepartment?.batches || []).map(b=><option key={b.key} value={b.key}>{b.label}{b.selectedCount ? " ("+b.selectedCount+" added)" : ""}</option>)}
+      </select></label>
+    </div>
+    <button className="secondary top-gap" disabled={busy} onClick={refreshCatalog}>Refresh Classes</button>
+    {error && <p role="alert">{error}</p>}
+    {!catalog && !error && <p role="status">Loading classes...</p>}
+    {catalog?.length===0 && <p className="muted">No active admin-created classes found. Ask Admin to create a class in a batch, then refresh.</p>}
+    {selectedBatch && <>
+      <div className="search-box top-gap" style={{minWidth:0,maxWidth:"100%"}}><Search size={17}/><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search classes in this batch"/></div>
+      <div className="managed-list" style={{maxHeight:"36vh",overflowY:"auto"}}>{visible.map(c=><div className="managed-item" key={c.id}>
+        <div className="managed-item-icon"><School size={22}/></div><div className="managed-item-body"><strong>{c.className}</strong><p>{c.classCode}{c.selected ? " · Added to My Classes" : ""}</p></div>
+        <button className={c.selected?"secondary":"primary"} disabled={busy || Boolean(onAdded && c.selected)} onClick={()=>choose(c)}>{c.selected?(onAdded?"Added":"Remove"):"Add"}</button>
+      </div>)}</div>
+      {!visible.length && <p className="muted">No matching classes in this batch.</p>}
+    </>}
+    {catalog?.length>0 && !selectedBatch && <p className="muted top-gap">Choose a department and batch to view available classes.</p>}
+  </div></div>;
+}
+
+export function SubjectCatalog({classId,onClose,onChosen}) {
+  const [catalog,setCatalog]=useState(null);
+  const [search,setSearch]=useState("");
+  const [creating,setCreating]=useState(false);
+  const [name,setName]=useState("");
+  const [code,setCode]=useState("");
+  const [error,setError]=useState("");
+  const [busy,setBusy]=useState(false);
+  const [reload,setReload]=useState(0);
+  useEffect(()=>{
+    let cancelled=false;
+    execute("staff.subjects.catalog",{classId},true).then(result=>{if(!cancelled){setCatalog(result.subjects);setError("");}})
+      .catch(err=>{if(!cancelled)setError(err.message);});
+    return()=>{cancelled=true;};
+  },[classId,reload]);
+  async function select(subject) {
+    if(busy)return;
+    setBusy(true);setError("");
+    try {
+      if(!subject.selected)await execute("staff.subjects.select",{classId,subjectId:subject.id},true);
+      onChosen(subject.id);
+    }catch(err){setError(err.message);}finally{setBusy(false);}
+  }
+  async function create(e) {
+    e.preventDefault();
+    if(busy||!name.trim()||!code.trim())return;
+    setBusy(true);setError("");
+    try {
+      const result=await execute("staff.subjects.create",{classId,subjectName:name.trim(),subjectCode:code.trim()},true);
+      const id=result.subject?.id || result.subject?.$id || result.subjectId;
+      if(!id)throw new Error("Subject saved; reopen the subject list to select it.");
+      onChosen(id);
+    }catch(err){setError(err.message);}finally{setBusy(false);}
+  }
+  const searchTerm=search.trim();
+  const filtered=(catalog||[]).filter(s=>[s.name,s.code].join(" ").toLowerCase().includes(searchTerm.toLowerCase()));
+  function beginCreate() { setCreating(true);setName(searchTerm); }
+  return <div className="modal-backdrop"><div className="modal-card">
+    <div className="modal-header"><h2>Select Subject</h2><button className="icon-button" disabled={busy} onClick={onClose}><X/></button></div>
+    <div className="search-box" style={{minWidth:0,maxWidth:"100%"}}><Search size={17}/><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search subject name or code" aria-label="Search subject name or code"/></div>
+    <button className="primary top-gap" disabled={busy||!catalog} onClick={beginCreate}><Plus size={17}/> Add Subject</button>
+    {!catalog && !error && <p role="status">Loading subjects...</p>}
+    {error && <p role="alert">{error} <button className="secondary" disabled={busy} onClick={()=>{setError("");setReload(x=>x+1);}}>Retry</button></p>}
+    {creating && <form className="top-gap" onSubmit={create}><div className="form-grid"><label>Subject Name<input required maxLength={120} value={name} onChange={e=>setName(e.target.value)}/></label><label>Subject Code<input required maxLength={30} value={code} onChange={e=>setCode(e.target.value)}/></label></div><button className="primary top-gap" disabled={busy}><Save size={17}/> Save Shared Subject</button></form>}
+    {catalog && !filtered.length && <div className="top-gap"><p className="muted">No matching subject found.</p>
+      {searchTerm && !creating && <button className="secondary" disabled={busy} onClick={beginCreate} style={{maxWidth:"100%",whiteSpace:"normal",overflowWrap:"anywhere"}}><Plus size={17}/> Add “{searchTerm}”</button>}
+    </div>}
+    <div className="managed-list" style={{maxHeight:"36vh",overflowY:"auto"}}>{filtered.map(s=><div className="managed-item" key={s.id}><div className="managed-item-icon"><BookOpen size={22}/></div><div className="managed-item-body"><strong>{s.name}</strong><p>{s.code}</p></div><button className="primary" disabled={busy} onClick={()=>select(s)}>Choose</button></div>)}</div>
+  </div></div>;
+}
+
+async function downloadAttendanceReport(classId, className) {
+  const report=await execute("staff.attendance.export",{classId},true);
+  const heading=["Student Name","Roll Number",...report.subjects.map(s=>s.subjectName+" ("+s.subjectCode+")"),"Overall Attendance"];
+  const percentage=value=>value===null||value===undefined?null:{t:"n",v:value/100,z:"0%"};
+  const rows=report.rows.map(row=>[String(row.studentName||""),String(row.rollNumber||""),...report.subjects.map(s=>percentage(row.subjectStats.find(x=>x.subjectId===s.subjectId)?.percentage)),percentage(row.overall.percentage)]);
+  const worksheet=XLSX.utils.aoa_to_sheet([heading,...rows]);
+  worksheet["!cols"]=heading.map(title=>({wch:Math.max(16,title.length+4)}));
+  const workbook=XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook,worksheet,"Attendance");
+  XLSX.writeFile(workbook,"Attendance-"+String(className||classId).replace(/[^\w.-]+/g,"-")+".xlsx");
+}
+
+
+export function StaffAttendance({ classes, onChanged }) {
+  const [classId, setClassId] = useState("");
+  const [subjectId, setSubjectId] = useState("");
+  const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
+  const [records, setRecords] = useState([]);
+  const [changes, setChanges] = useState({});
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const selected = classes.find(item => item.id === classId);
+  const [search, setSearch] = useState("");
+  const [saved, setSaved] = useState(false);
+  const [subjectPicker, setSubjectPicker] = useState(false);
+  const [classCatalogOpen, setClassCatalogOpen] = useState(false);
+  const [classGuide, setClassGuide] = useState("");
+  const classSelectRef = useRef(null);
+  const visible = (selected?.students || []).filter(s => (s.name + " " + s.roll).toLowerCase().includes(search.toLowerCase()));
+  useEffect(() => {
+    let cancelled = false;
+    if (!classId || !subjectId) return;
+    execute("staff.attendance.get", { classId, subjectId, date }, true)
+      .then(result => { if (!cancelled) { setRecords(result.records); setError(""); } })
+      .catch(err => { if (!cancelled) { setRecords([]); setError(err.message); } });
+    return () => { cancelled = true; };
+  }, [classId, subjectId, date]);
+  function reset() { setRecords([]); setChanges({}); setSaved(false); }
+  function openSubjectPicker() {
+    if (selected) { setClassGuide(""); setSubjectPicker(true); return; }
+    if (!classes.length) { setClassGuide("Add a class before choosing a subject."); setClassCatalogOpen(true); return; }
+    setClassGuide("Select a class first, then choose or add a subject.");
+    const select = classSelectRef.current;
+    select?.focus();
+    try { select?.showPicker?.(); } catch { /* Native picker is not supported in every browser. */ }
+  }
+  async function saveAttendance() {
+    if (saving || !Object.keys(changes).length) return;
+    setSaving(true);
+    try {
+      const capability = await execute("staff.attendance.capabilities", {}, true);
+      if (capability.version !== "class-attendance-v1") throw new Error("The updated attendance API is not active.");
+      await execute("staff.attendance.save", { classId, subjectId, date,
+        entries: Object.entries(changes).map(([studentId, status]) => ({ studentId, status }))
+      }, true);
+      const data = await execute("staff.attendance.get", { classId, subjectId, date }, true);
+      setRecords(data.records); setChanges({});
+      setSaved(true);
+    } catch (err) { setError("Attendance not saved: " + err.message); }
+    finally { setSaving(false); }
+  }
+  return <section className="panel">
+    <div className="panel-header"><div><h2>Attendance</h2><p className="muted">Mark and manage attendance for your assigned classes.</p></div></div>
+    <div className="filter-row">
+      <label>Class<select disabled={saving} ref={classSelectRef} value={classId} onChange={e => { setClassId(e.target.value); setSubjectId(""); setClassGuide(""); reset(); }}><option value="">Select class</option>{classes.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
+      <label>Subject<select disabled={saving} value={subjectId} onChange={e => { setSubjectId(e.target.value); reset(); }}><option value="">Select subject</option>{(selected?.subjectRows || []).map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
+      <button className="secondary" disabled={saving} onClick={openSubjectPicker}><Plus size={17}/> Search / Add Subject</button>
+      {classCatalogOpen && <ClassCatalog onClose={()=>setClassCatalogOpen(false)} onChanged={onChanged} onAdded={id=>{
+        setClassId(id);setSubjectId("");reset();setClassGuide("");setClassCatalogOpen(false);setSubjectPicker(true);
+      }}/>}
+      {subjectPicker && selected && <SubjectCatalog classId={selected.id} onClose={()=>setSubjectPicker(false)} onChosen={id=>{setSubjectId(id);reset();setSubjectPicker(false);onChanged();}}/>}
+            <label>Date<input disabled={saving} type="date" value={date} onChange={e => { setDate(e.target.value); reset(); }} /></label>
+      <div className="search-box"><Search size={17} /><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search student" /></div>
+    </div>
+    {!selected && <p role="status" className="muted">{classGuide || (classes.length ? "Select a class before choosing or adding a subject." : "No classes selected yet. Use Search / Add Subject to add a class first.")}</p>}
+    {error && <p role="alert">{error}</p>}
+    <div className="table-wrap"><table><thead><tr><th>Student</th><th>Student ID</th><th>Attendance</th></tr></thead>
+      <tbody>{visible.map(student => <tr key={student.id}>
+      <td>{student.name}</td><td>{student.roll}</td><td><select disabled={!subjectId || saving}
+      value={changes[student.id] || records.find(record => record.student_id === student.id)?.attendance_status || ""}
+      onChange={e => { setChanges(old => ({...old,[student.id]:e.target.value})); setSaved(false); }}>
+      <option disabled value="">Not marked</option><option value="present">Present</option><option value="absent">Absent</option><option value="late">Late</option><option value="excused">Excused</option>
+      </select></td></tr>)}</tbody>
+    </table></div>
+    <button className="primary top-gap" disabled={saving || !subjectId || !Object.keys(changes).length} onClick={saveAttendance}><Save size={17} /> Save Attendance</button>
+    {saved && <p className="muted small-text">Attendance saved for {selected?.name} on {date}.</p>}
+  </section>;
+}
+function StaffClasses({ classes, onChanged }) {
+  const [selectedClassId, setSelectedClassId] = useState(null);
+  const selectedClass = classes.find(c=>c.id===selectedClassId);
+  const [catalogOpen,setCatalogOpen] = useState(false);
+  const [removingId,setRemovingId] = useState(null);
+  const [removeError,setRemoveError] = useState("");
+  async function removeOwnClass(item) {
+    if(removingId || !window.confirm("Remove this class from My Classes? Its records will not be deleted.")) return;
+    setRemovingId(item.id);setRemoveError("");
+    try { await execute("staff.classes.remove",{classId:item.id},true);onChanged(); }
+    catch(err){setRemoveError(err.message);}finally{setRemovingId(null);}
+  }
+  const [exportBusy,setExportBusy] = useState(false);
+  const [exportError,setExportError] = useState("");
+  async function exportClass() {
+    if (!selectedClass || exportBusy) return;
+    setExportBusy(true);setExportError("");
+    try { await downloadAttendanceReport(selectedClass.id,selectedClass.name); }
+    catch(err){setExportError(err.message);} finally{setExportBusy(false);}
+  }
   const [search, setSearch] = useState("");
 
-  const filteredClasses = staffClasses.filter(c => `${c.name} ${c.department} ${c.batch}`.toLowerCase().includes(search.toLowerCase()));
+  const filteredClasses = classes.filter(c => `${c.name} ${c.department} ${c.batch}`.toLowerCase().includes(search.toLowerCase()));
 
   if (selectedClass) {
     return (
       <section className="panel">
         <div className="panel-header">
           <div><h2>Class {selectedClass.name}</h2><p className="muted">{selectedClass.department} · {selectedClass.batch}</p></div>
-          <button className="secondary" onClick={() => setSelectedClass(null)}>Back to My Classes</button>
+          <button className="secondary" onClick={() => setSelectedClassId(null)}>Back to My Classes</button>
+          <button className="primary" disabled={exportBusy} onClick={exportClass}><Download size={17}/>{exportBusy?"Exporting...":"Export Attendance"}</button>
         </div>
+        {exportError && <p role="alert">{exportError}</p>}
         <h3>Subjects</h3>
-        <div className="module-grid">
-          {selectedClass.subjects.map(subject => <div className="module-card" key={subject}><div className="module-icon"><BookOpen /></div><h3>{subject}</h3></div>)}
+        <div className="managed-list" role="list">
+          {selectedClass.subjects.map(subject => (
+            <div className="managed-item" role="listitem" key={subject}>
+              <div className="managed-item-icon"><BookOpen size={22}/></div>
+              <div className="managed-item-body"><strong>{subject}</strong></div>
+            </div>
+          ))}
+          {!selectedClass.subjects.length && <p className="muted">No assigned subjects.</p>}
         </div>
         <div className="section-heading"><h2>Students ({selectedClass.students.length})</h2></div>
         <div className="table-wrap">
@@ -764,111 +1045,159 @@ function StaffClasses() {
 
   return (
     <section className="panel">
-      <div className="panel-header"><div><h2>My Classes</h2><p className="muted">View your assigned classes and students.</p></div></div>
+      <div className="panel-header"><div><h2>My Classes</h2><p className="muted">Add or remove classes and view their students.</p></div><button className="primary" onClick={()=>setCatalogOpen(true)}><Plus size={17}/> Add Class</button></div>
+      {catalogOpen && <ClassCatalog onClose={()=>setCatalogOpen(false)} onChanged={onChanged}/>}
+      {!classes.length && <p className="muted">No classes selected. Use Add Class to choose one.</p>}
+      {removeError && <p role="alert">{removeError}</p>}
       <div className="search-box"><Search size={17} /><input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search classes..." /></div>
       <div className="module-grid">
         {filteredClasses.map(c => (
-          <button className="module-card" key={c.id} onClick={() => setSelectedClass(c)}>
+          <div key={c.id} style={{position:"relative"}}>
+          <button className="module-card" style={{width:"100%",height:"100%"}} onClick={() => {setSelectedClassId(c.id);setExportError("");}}>
             <div className="module-icon"><School size={25} /></div>
             <h3>Class {c.name}</h3>
             <p>{c.department}</p>
             <p>{c.batch}</p>
             <p>{c.students.length} Students · {c.subjects.length} Subjects</p>
           </button>
+          <details style={{position:"absolute",top:8,right:8,zIndex:2}}>
+            <summary className="icon-button" aria-label={"Options for "+c.name} title="Class options" style={{listStyle:"none"}}><EllipsisVertical size={20}/></summary>
+            <button className="secondary" style={{position:"absolute",right:0,whiteSpace:"nowrap"}} disabled={Boolean(removingId)} onClick={()=>removeOwnClass(c)}>{removingId===c.id?"Removing...":"Remove class"}</button>
+          </details>
+          </div>
         ))}
       </div>
     </section>
   );
 }
 
-function StaffStudents() {
-  const [className, setClassName] = useState("C");
+function StaffStudents({ classes }) {
+  const [className, setClassName] = useState("All");
   const [search, setSearch] = useState("");
-  const [students, setStudents] = useState(staffClasses.flatMap(c => c.students.map(s => ({ ...s, className: c.name }))));
-  const [editing, setEditing] = useState(null);
-
-  const filtered = students.filter(s => (className === "All" || s.className === className) && `${s.name} ${s.roll}`.toLowerCase().includes(search.toLowerCase()));
-
-  function saveStudent(e) {
-    e.preventDefault();
-    setStudents(old => old.map(s => s.roll === editing.roll ? editing : s));
-    setEditing(null);
-  }
-
+  const students = classes.flatMap(c => c.students.map(s => ({ ...s, className: c.name })));
+  const filtered = students.filter(s => (className === "All" || s.className === className) &&
+    (s.name + " " + s.roll).toLowerCase().includes(search.toLowerCase()));
   return (
     <section className="panel">
-      <div className="panel-header"><div><h2>Students</h2><p className="muted">View and edit students in your assigned classes.</p></div></div>
+      <div className="panel-header"><div><h2>Students</h2><p className="muted">Read-only student details for your assigned classes.</p></div></div>
       <div className="filter-row">
-        <label>Class<select value={className} onChange={e => setClassName(e.target.value)}><option>All</option>{staffClasses.map(c => <option key={c.id}>{c.name}</option>)}</select></label>
+        <label>Class<select value={className} onChange={e => setClassName(e.target.value)}><option>All</option>{classes.map(c => <option key={c.id}>{c.name}</option>)}</select></label>
         <div className="search-box"><Search size={17} /><input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search student" /></div>
       </div>
       <div className="table-wrap"><table><thead><tr><th>Name</th><th>Roll</th><th>Class</th><th>Email</th><th>Phone</th><th>Actions</th></tr></thead>
-        <tbody>{filtered.map(s => <tr key={s.roll}><td>{s.name}</td><td>{s.roll}</td><td>{s.className}</td><td>{s.email}</td><td>{s.phone}</td><td><button className="icon-button" onClick={() => setEditing({ ...s })}><Edit size={17} /></button></td></tr>)}</tbody>
+        <tbody>{filtered.map(s => <tr key={s.id}><td>{s.name}</td><td>{s.roll}</td><td>{s.className}</td><td>{s.email}</td><td>{s.phone}</td><td><button className="icon-button" disabled title="Student details are view-only"><Edit size={17}/></button></td></tr>)}</tbody>
       </table></div>
-      {editing && (
-        <div className="modal-backdrop"><form className="modal-card" onSubmit={saveStudent}>
-          <div className="modal-header"><h2>Edit Student</h2><button type="button" className="icon-button" onClick={() => setEditing(null)}><X /></button></div>
-          <label>Name<input required value={editing.name} onChange={e => setEditing({ ...editing, name: e.target.value })} /></label>
-          <label>Email<input type="email" value={editing.email} onChange={e => setEditing({ ...editing, email: e.target.value })} /></label>
-          <label>Phone<input value={editing.phone} onChange={e => setEditing({ ...editing, phone: e.target.value })} /></label>
-          <div className="modal-actions"><button type="button" className="secondary" onClick={() => setEditing(null)}>Cancel</button><button className="primary"><Save size={17} /> Save</button></div>
-        </form></div>
-      )}
+      {!filtered.length && <p className="muted">No students in your assigned classes.</p>}
     </section>
   );
 }
-
 function StaffTimetable() {
   return <section className="panel"><h2>Timetable</h2><p className="muted">Your teaching timetable overview.</p>
     <div className="table-wrap"><table><thead><tr><th>Day</th><th>9:00–10:00</th><th>10:00–11:00</th><th>11:15–12:15</th></tr></thead>
-      <tbody><tr><td>Monday</td><td>Data Structures</td><td>DBMS</td><td>Computer Networks</td></tr><tr><td>Tuesday</td><td>DBMS</td><td>Computer Networks</td><td>Data Structures</td></tr><tr><td>Wednesday</td><td>Computer Networks</td><td>Data Structures</td><td>DBMS</td></tr></tbody>
+      <tbody><tr><td colSpan={4}>No timetable records configured.</td></tr></tbody>
     </table></div>
   </section>;
 }
-
 function StaffWorkspace({ userId, onSignOut }) {
   const [active, setActive] = useState("Home");
-  const [lists, setLists] = useState({
-    Notifications: [
-      { id: 1, title: "New assignment posted", description: "Data Structures assignment", date: "Today" },
-      { id: 2, title: "Class reminder", description: "Computer Networks class", date: "Today" }
-    ],
-    "Study Materials": [
-      { id: 3, title: "Computer Networks Notes", description: "Unit 1 study material", date: "Today", className: "C", subject: "Computer Networks", files: [] }
-    ],
-    Notices: [
-      { id: 4, title: "College reopening notice", description: "Please check the academic calendar.", date: "Today", className: "C", files: [] }
-    ],
-    Assignments: [
-      { id: 5, title: "Data Structures Assignment", description: "Submission deadline: 13 August", date: "Today", className: "C", subject: "Data Structures", files: [] }
-    ]
-  });
+  const [classes, setClasses] = useState([]);
+  const [lists, setLists] = useState({ Notifications: [], "Study Materials": [], Notices: [], Assignments: [] });
+  const [loadError, setLoadError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [reload, setReload] = useState(0);
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([
+      execute("staff.classes.list", {}, true), execute("staff.assignments.list", {}, true),
+      execute("staff.notices.list", {}, true), execute("staff.materials.list", {}, true), execute("notifications.list", {}, true)
+    ]).then(([classData, assignmentData, noticeData, materialData, notificationData]) => {
+      if (cancelled) return;
+      const assigned = classData.classes.map(c => ({
+        id: c.id, name: c.className, department: c.departmentName, batch: c.academicYear,
+        subjects: c.subjects.map(s => s.name), subjectRows: c.subjects,
+        students: c.students.map(s => ({ id: s.id, name: s.fullName, roll: s.rollNumber, email: s.email, phone: s.phone }))
+      }));
+      const mapItem = (row, text) => ({
+        id: row.$id, title: row.title, description: text || "",
+        date: row.due_date ? new Date(row.due_date).toLocaleDateString() : new Date(row.$createdAt).toLocaleDateString(),
+        className: assigned.find(c => c.id === row.class_id)?.name || "",
+        subject: assigned.flatMap(c => c.subjectRows).find(s => s.id === row.subject_id)?.name || "",
+        files: (row.attachments || []).map(f => ({name: f.file_name, size: f.file_size, fileId: f.file_id, attachmentId: f.$id}))
+      });
+      setClasses(assigned);
+      setLists({
+        Assignments: assignmentData.assignments.map(row => mapItem(row, row.description)),
+        Notices: noticeData.notices.map(row => mapItem(row, row.content)),
+        "Study Materials": materialData.materials.map(row => mapItem(row, row.description)),
+        Notifications: notificationData.notifications.map(row => mapItem(row, row.message))
+      });
+      setLoadError(""); setLoading(false);
+    }).catch(error => { if (!cancelled) { setLoadError(error.message); setLoading(false); } });
+    return () => { cancelled = true; };
+  }, [reload]);
 
+  function refreshStaff() { setLoading(true); setReload(value => value + 1); }
+
+  async function publishAssignment(values) {
+    const {prepared, onProgress, ...body} = values;
+    const {assignment} = await execute("staff.assignments.save", {...body, dueDate: new Date(body.dueDate).toISOString()}, true);
+    const attachments=await attachPrivateFiles("assignment", assignment.$id, prepared,onProgress);
+    refreshStaff();
+    return {attachmentCount:attachments.length};
+  }
+
+  async function publishNotice(values) {
+    const {notice} = await execute("staff.notices.save", { title: values.title, content: values.description || values.title, audience: "class", classId: values.classId }, true);
+    const attachments=await attachPrivateFiles("notice", notice.$id, values.prepared,values.onProgress);
+    refreshStaff();
+    return {attachmentCount:attachments.length};
+  }
+
+  async function publishMaterial(values) {
+    if (!values.prepared.length) throw new Error("Select an attachment.");
+    const {material} = await execute("staff.materials.create", {title:values.title,description:values.description,classId:values.classId,subjectId:values.subjectId}, true);
+    const attachments=await attachPrivateFiles("study_material", material.$id, values.prepared,values.onProgress);
+    refreshStaff();
+    return {attachmentCount:attachments.length};
+  }
   const quickTiles = [
     ["My Classes", School],
     ["Assignments", FileText],
+    ["Study Materials", BookOpen],
     ["Notices", Megaphone],
     ["Attendance", ClipboardCheck],
     ["Notifications", Bell],
+    ["Complaint Box", MessageSquare],
     ["Settings", Settings]
   ];
 
-  function openPage(page) {
+  const openPage = useWorkspaceHistory("staff", [...quickTiles.map(([name])=>name),"Timetable","Students","AI Assistant"], page => {
     setActive(page);
     window.scrollTo?.({ top: 0, behavior: "smooth" });
+    if(page==="Home"||page==="Notifications") refreshStaff();
+  });
+
+  async function deleteStaffItems(section,action,ids) {
+    let result;
+    try { result=await execute(action,{ids},true); }
+    catch(error) { if(error?.code!=="MUTATION_CANCELLED") {refreshStaff(); throw new Error(error.message+" The list is refreshing; check which items remain before retrying.",{cause:error});} throw error; }
+    if(result?.deletedCount!==ids.length) {refreshStaff();throw new Error("Not all selected items were confirmed deleted. Review refreshed list before retrying.");}
+    setLists(old=>({...old,[section]:old[section].filter(item=>!ids.includes(item.id))}));
   }
 
   const pageContent = {
-    "My Classes": <StaffClasses />,
-    "Attendance": <StaffAttendance />,
+    "My Classes": <StaffClasses classes={classes} onChanged={refreshStaff} />,
+    "Attendance": <StaffAttendance classes={classes} onChanged={refreshStaff} />,
     "Timetable": <StaffTimetable />,
-    "Students": <StaffStudents />,
+    "Students": <StaffStudents classes={classes} />,
 
     "Assignments": (
       <StaffListManager
         title="Assignments"
         description="Create and manage assignments for your classes. Attach supporting media and documents."
         items={lists.Assignments}
+        classes={classes} onPublish={publishAssignment}
+        onDelete={ids=>deleteStaffItems("Assignments","staff.assignments.delete",ids)}
         setItems={items => setLists(old => ({ ...old, Assignments: items }))}
         allowClass
         allowUpload
@@ -880,6 +1209,8 @@ function StaffWorkspace({ userId, onSignOut }) {
         title="Notices"
         description="Publish notices and attach media for your classes."
         items={lists.Notices}
+        classes={classes} onPublish={publishNotice}
+        onDelete={ids=>deleteStaffItems("Notices","staff.notices.delete",ids)}
         setItems={items => setLists(old => ({ ...old, Notices: items }))}
         allowClass
         allowUpload
@@ -891,6 +1222,17 @@ function StaffWorkspace({ userId, onSignOut }) {
         title="Study Materials"
         description="Upload and manage learning resources."
         items={lists["Study Materials"]}
+        classes={classes} onPublish={publishMaterial}
+        onRename={async (id,title) => {
+          const {material}=await execute("staff.materials.rename",{id,title},true);
+          if(material?.$id!==id || material?.title!==title) throw new Error("The server did not confirm the new title.");
+          setLists(old=>({...old,"Study Materials":old["Study Materials"].map(item=>item.id===id?{...item,title:material.title}:item)}));
+        }}
+        onDelete={async ids => {
+          let result; try { result=await execute("staff.materials.delete",{ids},true); } catch(error) { if(error?.code!=="MUTATION_CANCELLED") refreshStaff(); throw error; }
+          if(result?.deletedCount!==ids.length) { refreshStaff(); throw new Error("Not all selected materials were confirmed deleted."); }
+          setLists(old=>({...old,"Study Materials":old["Study Materials"].filter(item=>!ids.includes(item.id))}));
+        }}
         setItems={items => setLists(old => ({ ...old, "Study Materials": items }))}
         allowClass
         allowUpload
@@ -902,11 +1244,20 @@ function StaffWorkspace({ userId, onSignOut }) {
         title="Notifications"
         description="Select notifications and delete them after password confirmation."
         items={lists.Notifications}
+        allowAdd={false}
+        onDelete={async ids => {
+          try {
+            const result=await execute("notifications.delete",{ids},true);
+            if(result?.deletedCount!==ids.length) throw new Error("The server did not confirm the entire selection.");
+            setLists(old=>({...old,Notifications:old.Notifications.filter(item=>!ids.includes(item.id))}));
+          } catch(error) { if(error?.code!=="MUTATION_CANCELLED") refreshStaff(); throw error; }
+        }}
         setItems={items => setLists(old => ({ ...old, Notifications: items }))}
       />
     ),
 
     "AI Assistant": <section className="panel ai-panel"><div className="ai-heading"><Bot size={30} /><div><h2>EduTrack AI Assistant</h2><p className="muted">Your academic assistant</p></div></div><div className="ai-message"><Bot size={22} /><p>Hello! I’m the EduTrack AI Assistant. AI integration is not connected yet. Once your backend AI service is connected, you can ask academic and college-related questions here.</p></div><div className="ai-input"><input disabled placeholder="AI assistant integration is not connected yet" /><button className="primary" disabled><Plus size={17} /></button></div></section>,
+    "Complaint Box": <ComplaintBox role="Staff" />,
     "Settings": <SettingsPage role="Staff" userId={userId} onSignOut={onSignOut} resetMode />
   };
 
@@ -914,6 +1265,8 @@ function StaffWorkspace({ userId, onSignOut }) {
     <div className="student-layout">
       <Header title="Staff Workspace" userId={userId} onSignOut={onSignOut} />
       <main className="student-main">
+        {loading && <p role="status">Loading your assigned classes and records...</p>}
+        {loadError && <p role="alert">{loadError} <button className="secondary" onClick={refreshStaff}>Retry</button></p>}
         {active === "Home" && <>
           <section className="welcome-banner">
             <div><span className="eyebrow">STAFF WORKSPACE</span><h1>Hello, Staff!</h1><p>Manage your classes and academic activities.</p></div>
@@ -921,7 +1274,7 @@ function StaffWorkspace({ userId, onSignOut }) {
           </section>
 
           <section className="deadline-banner">
-            <div><Clock size={23} /><div><strong>Upcoming Assignment</strong><p>Data Structures Assignment · Submission deadline: 13 August</p></div></div>
+            <div><Clock size={23} /><div><strong>Upcoming Assignment</strong><p>{lists.Assignments[0] ? lists.Assignments[0].title + " - " + lists.Assignments[0].date : "No assignments found."}</p></div></div>
             <button onClick={() => openPage("Assignments")}>View</button>
           </section>
 
@@ -929,7 +1282,7 @@ function StaffWorkspace({ userId, onSignOut }) {
           <div className="student-tile-grid">
             {quickTiles.map(([name, IconComponent]) => (
               <button className="student-tile" key={name} onClick={() => openPage(name)}>
-                <div className="module-icon"><IconComponent size={26} /></div>
+                <div className="module-icon"><IconComponent size={26} />{name==="Notifications"&&lists.Notifications.length>0&&<span className="notification-count" aria-label={lists.Notifications.length+" notifications"}>{lists.Notifications.length}</span>}</div>
                 <strong>{name}</strong><span>Open section</span>
               </button>
             ))}
@@ -949,6 +1302,7 @@ function StaffWorkspace({ userId, onSignOut }) {
   );
 }
 
+// eslint-disable-next-line no-unused-vars
 function GenericModule({ active, students, setStudents, staff, setStaff, departments, setDepartments, classes, setClasses }) {
   if (active === "Students") return <StudentManagement students={students} setStudents={setStudents} />;
 
@@ -987,85 +1341,105 @@ function GenericModule({ active, students, setStudents, staff, setStaff, departm
 function StudentWorkspace({ userId, onSignOut }) {
   const [active, setActive] = useState("Home");
   const [attendanceDate, setAttendanceDate] = useState(new Date().toISOString().slice(0, 10));
+  const [lists, setLists] = useState({ Assignments: [], "Study Materials": [], Notifications: [], Notices: [] });
+  const [hiddenContent,setHiddenContent]=useState(null);
+  const [showHidden,setShowHidden]=useState(false);
+  const [attendance, setAttendance] = useState({ records: [], subjectStats: [] });
+  const [summary, setSummary] = useState({});
+  const [loadError, setLoadError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [reload, setReload] = useState(0);
+  const submitting = useRef(false);
+  useEffect(() => {
+    let cancelled = false;
+    const mapItem = (row, description, extra = {}) => ({
+      id: row.$id, title: row.title, description: description || "",
+      date: row.due_date ? new Date(row.due_date).toLocaleDateString() : new Date(row.$createdAt).toLocaleDateString(),
+      subject: row.subjectName || "", files: (row.attachments || []).map(file => ({
+        name: file.file_name, size: file.file_size, fileId: file.file_id, attachmentId: file.$id
+      })), ...extra
+    });
+    Promise.all([
+      execute("student.dashboard", {}, true),
+      execute("student.attendance.get", {}, true),
+      execute("student.assignments.list", {}, true),
+      execute("student.materials.list", {}, true),
+      execute("student.notices.list", {}, true),
+      execute("notifications.list", {}, true),
+      execute("student.content.hidden.list",{},true).catch(()=>null)
+    ]).then(([dashboard, attendanceData, assignments, materials, notices, notifications, visibility]) => {
+      if (cancelled) return;
+      setSummary(dashboard.summary);
+      setAttendance(attendanceData);
+      setHiddenContent(Array.isArray(visibility?.hidden)?visibility.hidden:null);
+      setLists({
+        Assignments: [
+          ...assignments.pending.map(row => mapItem(row, row.description, { canSubmit: true })),
+          ...assignments.submitted.map(row => mapItem(row, (row.description || "") + " (Submitted)")),
+          ...assignments.graded.map(row => mapItem(row, (row.description || "") + " (Graded)"))
+        ],
+        "Study Materials": materials.materials.map(row => mapItem(row, row.description)),
+        Notices: notices.notices.map(row => mapItem(row, row.content)),
+        Notifications: notifications.notifications.map(row => mapItem(row, row.message))
+      });
+      setLoadError(""); setLoading(false);
+    }).catch(error => { if (!cancelled) { setLoadError(error.message); setLoading(false); } });
+    return () => { cancelled = true; };
+  }, [reload]);
 
-  const [lists, setLists] = useState({
-    Assignments: [
-      { id: 1, title: "Data Structures Assignment", description: "Submit before 13 August", date: "Upcoming", files: [] }
-    ],
-    "Study Materials": [
-      { id: 2, title: "Computer Networks Notes", description: "Unit 1 materials", date: "Available", subject: "Computer Networks", files: [] }
-    ],
-    Notifications: [
-      { id: 3, title: "New assignment posted", description: "Data Structures", date: "Today" }
-    ],
-    Notices: [
-      { id: 4, title: "College notice", description: "Check the latest announcement.", date: "Today" }
-    ]
-  });
+  function refreshStudent() {
+    setLoading(true);
+    setReload(value => value + 1);
+  }
 
+  async function submitAssignment(item) {
+    if (submitting.current) return;
+    const text = window.prompt("Enter your assignment submission text");
+    if (!text?.trim()) return;
+    submitting.current = true;
+    try {
+      await execute("student.assignments.submit", { assignmentId: item.id, submissionText: text.trim() }, true);
+      refreshStudent();
+      alert("Assignment submitted.");
+    } catch (error) { alert("Could not submit assignment: " + error.message); }
+    finally { submitting.current = false; }
+  }
   const tiles = [
     ["Attendance", ClipboardCheck],
     ["Assignments", FileText],
     ["Study Materials", BookOpen],
     ["Notifications", Bell],
     ["Notices", Megaphone],
+    ["Complaint Box", MessageSquare],
     ["AI Assistant", Bot],
     ["Settings", Settings]
   ];
 
-  const subjects = [
-    "Data Structures",
-    "DBMS",
-    "Computer Networks",
-    "Mathematics"
-  ];
-
-  const attendanceRecords = useMemo(() => {
-    const today = new Date();
-    const todayKey = today.toISOString().slice(0, 10);
-    const yesterday = new Date(today);
-    yesterday.setDate(yesterday.getDate() - 1);
-    const yesterdayKey = yesterday.toISOString().slice(0, 10);
-
-    return [
-      { date: todayKey, subject: "Data Structures", status: "Present" },
-      { date: todayKey, subject: "DBMS", status: "Absent" },
-      { date: todayKey, subject: "Computer Networks", status: "Present" },
-      { date: todayKey, subject: "Mathematics", status: "Present" },
-      { date: yesterdayKey, subject: "Data Structures", status: "Present" },
-      { date: yesterdayKey, subject: "DBMS", status: "Present" },
-      { date: yesterdayKey, subject: "Computer Networks", status: "Absent" },
-      { date: yesterdayKey, subject: "Mathematics", status: "Present" }
-    ];
-  }, []);
-
-  const overallAttendance = subjects.map(subject => {
-    const records = attendanceRecords.filter(record => record.subject === subject);
-    const present = records.filter(record => record.status === "Present").length;
-    const total = records.length;
-
-    return {
-      subject,
-      present,
-      total,
-      percentage: total ? Math.round((present / total) * 100) : 0
-    };
+  const overallAttendance = attendance.subjectStats.map(row => ({
+    subject: row.subjectName, subjectId: row.subjectId, present: row.present,
+    total: row.total, percentage: row.percentage
+  }));
+  const selectedDateRecords = attendance.subjectStats.map(subject => {
+    const record = attendance.records.find(row => row.subject_id === subject.subjectId &&
+      String(row.attendance_date).slice(0, 10) === attendanceDate);
+    const status = record?.attendance_status;
+    return { subject: subject.subjectName, status: status ? status[0].toUpperCase() + status.slice(1) : "Not Marked" };
   });
-
-  const selectedDateRecords = subjects.map(subject => {
-    const record = attendanceRecords.find(
-      item => item.date === attendanceDate && item.subject === subject
-    );
-
-    return {
-      subject,
-      status: record?.status || "Not Marked"
-    };
-  });
-
-  function openPage(page) {
-    setActive(page);
+  const openPage = useWorkspaceHistory("student",tiles.map(([name])=>name), page=>{
+    setActive(page); setShowHidden(false);
     window.scrollTo?.({ top: 0, behavior: "smooth" });
+    if (page === "Home" || page === "Notifications" || ["Assignments","Study Materials","Notices"].includes(page)) refreshStudent();
+  });
+  const entityType={"Assignments":"assignment","Study Materials":"study_material","Notices":"notice"}[active];
+  const hiddenIds=new Set((hiddenContent||[]).filter(item=>item.entityType===entityType).map(item=>item.id));
+  const displayItems = entityType&&hiddenContent ? (lists[active]||[]).filter(item=>hiddenIds.has(item.id)===showHidden) : lists[active];
+  async function changeContentVisibility(ids) {
+    const hidden=!showHidden;
+    try {
+      const result=await execute("student.content.visibility",{entityType,ids,hidden},true);
+      if(result?.updatedCount!==ids.length || result.hidden!==hidden || result.entityType!==entityType || !Array.isArray(result.ids) || ids.some(id=>!result.ids.includes(id))) throw new Error("The server did not confirm the entire selection.");
+      setHiddenContent(old=>{const next=(old||[]).filter(item=>item.entityType!==entityType||!ids.includes(item.id)); return hidden?[...next,...ids.map(id=>({entityType,id}))]:next;});
+    }catch(error){if(error?.code!=="MUTATION_CANCELLED")refreshStudent();throw error;}
   }
 
   return (
@@ -1073,6 +1447,8 @@ function StudentWorkspace({ userId, onSignOut }) {
       <Header title="Student Workspace" userId={userId} onSignOut={onSignOut} />
 
       <main className="student-main">
+        {loading && <p role="status">Loading your academic records...</p>}
+        {loadError && <p role="alert">{loadError} <button className="secondary" onClick={refreshStudent}>Retry</button></p>}
         {active === "Home" && <>
           <section className="welcome-banner">
             <div>
@@ -1088,7 +1464,7 @@ function StudentWorkspace({ userId, onSignOut }) {
               <Clock size={23} />
               <div>
                 <strong>Upcoming Deadline</strong>
-                <p>Data Structures Assignment · 13 August · Submission pending</p>
+                <p>{summary.upcomingAssignment ? summary.upcomingAssignment.title + " - " + new Date(summary.upcomingAssignment.due_date).toLocaleDateString() : "No pending assignment deadline."}</p>
               </div>
             </div>
             <button onClick={() => openPage("Assignments")}>View</button>
@@ -1099,7 +1475,7 @@ function StudentWorkspace({ userId, onSignOut }) {
           <div className="student-tile-grid">
             {tiles.map(([name, IconComponent]) => (
               <button className="student-tile" key={name} onClick={() => openPage(name)}>
-                <div className="module-icon"><IconComponent size={26} /></div>
+                <div className="module-icon"><IconComponent size={26} />{name==="Notifications"&&lists.Notifications.length>0&&<span className="notification-count" aria-label={lists.Notifications.length+" notifications"}>{lists.Notifications.length}</span>}</div>
                 <strong>{name}</strong>
                 <span>Open section</span>
               </button>
@@ -1180,36 +1556,43 @@ function StudentWorkspace({ userId, onSignOut }) {
                 </div>
 
                 <p className="muted small-text">
-                  Sample attendance preview. Actual attendance records will load from the college database after backend integration.
+                  Attendance records are loaded from your authenticated EduTrack account.
                 </p>
               </section>
             </div>
           )}
 
           {["Assignments", "Study Materials", "Notifications", "Notices"].includes(active) && (
-            <StaffListManager
+            <>
+              {entityType && <div className="section-heading" style={{gap:8,flexWrap:"wrap"}}>
+                <button className="secondary" onClick={()=>setShowHidden(old=>!old)} disabled={!hiddenContent}>{showHidden?"Back to My List":"Show Removed Items"}</button>
+                {!hiddenContent && <span className="muted small-text">Personal list controls are unavailable until synced.</span>}
+                {entityType==="assignment" && <span className="muted small-text">Removing an assignment does not change its deadline or submission status.</span>}
+              </div>}
+            <StaffListManager key={active+":"+showHidden}
               title={active}
-              description={`Your ${active.toLowerCase()} section.`}
-              items={lists[active]}
+              description={entityType ? (showHidden?"Removed from your list only. Select to restore.":"Select items to remove from your own list only.") : "Your notifications."}
+              items={displayItems}
               setItems={items => setLists(old => ({ ...old, [active]: items }))}
               allowAdd={false}
               allowUpload={false}
-              allowDownload={active === "Study Materials"}
+              allowPreview={active === "Study Materials" && !showHidden}
+              readOnly={active !== "Notifications" && (!entityType || !hiddenContent)}
+              personalAction={entityType && hiddenContent?(showHidden?"restore":"hide"):null}
+              onDelete={active === "Notifications" ? async ids => {
+                try {
+                  const result=await execute("notifications.delete",{ids},true);
+                  if(result?.deletedCount!==ids.length) throw new Error("The server did not confirm the entire selection.");
+                  setLists(old=>({...old,Notifications:old.Notifications.filter(item=>!ids.includes(item.id))}));
+                } catch(error){if(error?.code!=="MUTATION_CANCELLED")refreshStudent();throw error;}
+              } : (entityType && hiddenContent ? changeContentVisibility : undefined)}
+              onSubmitAssignment={active === "Assignments" && !showHidden ? submitAssignment : undefined}
             />
+            </>
           )}
 
-          {active === "AI Assistant" && (
-            <section className="panel ai-panel">
-              <div className="ai-heading">
-                <Bot size={30} />
-                <div>
-                  <h2>AI Assistant</h2>
-                  <p className="muted">Your academic assistant</p>
-                </div>
-              </div>
-              <p>AI integration is not connected yet. Connect your AI service to start asking questions.</p>
-            </section>
-          )}
+          {active === "Complaint Box" && <ComplaintBox role="Student" />}
+          {active === "AI Assistant" && <StudentAIChat />}
 
           {active === "Settings" && (
             <SettingsPage role="Student" userId={userId} onSignOut={onSignOut} />
@@ -1222,20 +1605,63 @@ function StudentWorkspace({ userId, onSignOut }) {
 
 export default function App() {
   const [session, setSession] = useState(null);
-  const [students, setStudents] = useState(initialStudents);
-  const [staff, setStaff] = useState(initialStaff);
-  const [departments, setDepartments] = useState(initialDepartments);
+  const [restoring, setRestoring] = useState(true);
+  const [sessionNotice,setSessionNotice] = useState("");
+  const [students, setStudents] = useState([]);
+  const [staff, setStaff] = useState([]);
+  const [departments, setDepartments] = useState([]);
+  // Retained with the legacy module state while its backend CRUD is wired.
+  // eslint-disable-next-line no-unused-vars
   const [classes, setClasses] = useState(initialClasses);
 
-  function login(role, userId) {
-    setSession({ role, userId });
+  useEffect(() => {
+    let active = true, invalidated = false;
+    function clearStaleWorkspace(event) {
+      if(!active)return;
+      invalidated=true;
+      clearWebsiteSignIn(window);
+      setSession(null);
+      setStudents([]);setStaff([]);setDepartments([]);setClasses(initialClasses);
+      setSessionNotice(event.detail || "Your session changed. Sign in again.");
+      setRestoring(false);
+    }
+    window.addEventListener(EDU_TRACK_SESSION_CHANGED,clearStaleWorkspace);
+    Promise.resolve().then(()=>canRestoreWebsiteSession(window)?restoreEduTrackSession():null)
+      .then(profile => {
+        if (active && !invalidated && profile) {
+          const role = profile.role[0].toUpperCase() + profile.role.slice(1);
+          setSession({ role, userId: profile.loginId, profile });
+        }
+      })
+      .catch(() => { if(active)clearWebsiteSignIn(window); })
+      .finally(() => { if (active) setRestoring(false); });
+    return () => {
+      active = false;
+      window.removeEventListener(EDU_TRACK_SESSION_CHANGED,clearStaleWorkspace);
+    };
+  }, []);
+
+  async function login(expectedRole, userId, password) {
+    const profile = await loginWithId(userId, password, expectedRole);
+    markWebsiteSignIn(window);
+    const role = profile.role[0].toUpperCase() + profile.role.slice(1);
+    setSessionNotice("");
+    setSession({ role, userId: profile.loginId, profile });
   }
 
-  function signOut() {
+  async function signOut() {
+    clearWebsiteSignIn(window);
+    try { await logoutEduTrack(); } catch { /* Always clear local app state. */ }
     setSession(null);
+    setStudents([]);setStaff([]);setDepartments([]);setClasses(initialClasses);
+    setSessionNotice("");
   }
 
-  if (!session) return <Login onLogin={login} />;
+  if (restoring) return <div className="login-page"><div className="login-card"><h1>EduTrack</h1><p className="muted">Restoring your secure session…</p></div></div>;
+  if (!session) return <Login onLogin={login} sessionNotice={sessionNotice} />;
+  if (session.profile.mustChangePassword) {
+    return <RequiredPasswordChange role={session.role} userId={session.userId} onSave={profile => setSession(current => current ? ({ ...current, profile: profile ?? { ...current.profile, mustChangePassword: false } }) : null)} onSignOut={signOut} />;
+  }
 
   if (session.role === "Student") {
     return <StudentWorkspace userId={session.userId} onSignOut={signOut} />;

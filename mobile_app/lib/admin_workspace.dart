@@ -1,18 +1,19 @@
 import 'dart:async';
-import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
 
 import 'admin_excel_import.dart';
+import 'edutrack_api.dart';
+import 'complaint_box.dart';
 
 const Color adminBlue = Color(0xFF3449A5);
 const Color adminBg = Color(0xFFF5F7FC);
 const Color adminText = Color(0xFF202B45);
 
 final List<_AdminNotice> _sharedAdminNotices = [];
-final List<_AdminEvent> _sharedAdminEvents = [];
+
 final Map<String, String> _sharedAdminHods = {};
 
 class AdminStudent {
@@ -72,12 +73,18 @@ class AdminWorkspaceScreen extends StatefulWidget {
   State<AdminWorkspaceScreen> createState() => _AdminWorkspaceScreenState();
 }
 
+class _ImportDestination {
+  final String department,departmentId,classId,className;
+  final int admissionYear;
+  const _ImportDestination({required this.department,required this.departmentId,required this.admissionYear,required this.classId,required this.className});
+}
+
 class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
   bool _exitDialogOpen = false;
   int _tab = 0;
   String _page = 'Home';
   String _password = '';
-  String? _department, _section, _batch;
+  String? _department, _section, _batch, _classId;
   Timer? _credentialTimer;
 
   final Set<String> _selectedStudents = {};
@@ -85,25 +92,30 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
   final Set<String> _selectedHods = {};
   final Set<String> _selectedEvents = {};
   final Set<String> _selectedNotices = {};
+  bool _publishingNotice=false;
+  String _noticeLabel="";
+  double? _noticeProgress;
   final Map<String, _TemporaryCredential> _studentCredentials = {};
-  final Map<String, String> _staffTemporaryPasswords = {};
 
-  final List<String> _departments = ['CSE', 'Civil', 'ECE', 'EEE'];
-  final Map<String, List<String>> _batches = {
-    'CSE': ['2023-2027', '2024-2028'],
-    'Civil': [],
-    'ECE': ['2024-2028'],
-    'EEE': [],
-  };
-
-  final List<AdminStudent> _students = [
-    const AdminStudent(name: 'Arun Kumar', roll: 'STC24CS001', email: 'arun@example.com', phone: '9876543210', parentPhone: '9876543211', department: 'CSE', batch: '2024-2028'),
-    const AdminStudent(name: 'Anjali S', roll: 'STC24EC002', email: 'anjali@example.com', phone: '9876543212', parentPhone: '9876543213', department: 'ECE', batch: '2024-2028'),
-    const AdminStudent(name: 'Rahul P', roll: 'STC23CS015', email: 'rahul@example.com', phone: '9876543214', parentPhone: '9876543215', department: 'CSE', batch: '2023-2027'),
-  ];
+  final List<String> _departments = [];
+  final Map<String, List<String>> _batches = {};
+  final Map<String,List<Map<String,dynamic>>> _batchRows = {};
+  Set<String>? _rosterIds;
+  final Map<String,List<Map<String,dynamic>>> _classRows = {};
+  bool _loadingClasses = false, _savingClass = false;
+  String? _classError;
+  bool _loadingBatches = false, _loadingRoster = false, _savingBatch = false;
+  String? _batchError, _rosterError;
+  final Map<String, String> _departmentIds = {};
+  final Map<String,Map<String,dynamic>> _departmentRows = {};
+  final Map<String, String> _departmentAliases = {};
+  final Map<String, Map<String, dynamic>> _studentRows = {};
+  final Map<String, Map<String, dynamic>> _staffRows = {};
+  bool _directoryReady = false, _directoryLoading = false, _savingDirectory = false;
+  final List<AdminStudent> _students = [];
   final List<AdminStaff> _staff = [];
   final List<_AdminNotice> _notices = _sharedAdminNotices;
-  final List<_AdminEvent> _events = _sharedAdminEvents;
+  final List<_AdminEvent> _events = [];
   final Map<String, String> _hods = _sharedAdminHods;
 
   @override
@@ -114,7 +126,7 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
       _hods.putIfAbsent(d, () => '');
       _batches.putIfAbsent(d, () => []);
     }
-    _addEvent('Admin session login', 'Admin ID: ${widget.adminId}');
+    _loadDirectory();
     _credentialTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted && _studentCredentials.isNotEmpty) setState(() {});
     });
@@ -126,23 +138,113 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
     super.dispose();
   }
 
-  String _id() => DateTime.now().microsecondsSinceEpoch.toString();
-  String _stamp() {
-    final d = DateTime.now();
-    String two(int n) => n.toString().padLeft(2, '0');
-    return '${two(d.day)}/${two(d.month)}/${d.year} ${two(d.hour)}:${two(d.minute)}';
-  }
-  void _addEvent(String title, String details) => _events.insert(0, _AdminEvent(_id(), title, details, _stamp()));
   void _message(String message) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
   }
+  String _val(Map<String, dynamic> row, String key) => row[key]?.toString() ?? '';
+  String _batchLabel(dynamic input) {
+    final year = int.tryParse(input.toString());
+    return year == null ? '' : '$year-${year + 4}';
+  }
+  int _batchYear(String input) {
+    final year = int.tryParse(input.split('-').first.trim());
+    if (year == null || year < 1900 || year > 2199) throw Exception('Select a valid admission batch.');
+    return year;
+  }
+  String _departmentId(String department) {
+    final id = _departmentIds[department];
+    if (id == null) throw Exception('Select an existing department.');
+    return id;
+  }
+  Future<bool> _loadDirectory() async {
+    if (_directoryLoading) return false;
+    _directoryLoading = true;
+    try {
+      final api = EduTrackApi.instance;
+      final response = await Future.wait([
+        api.request('admin.departments.list'), api.request('admin.students.list'), api.request('admin.staff.list'),
+      ]);
+      final departments = (response[0]['departments'] as List).map((x) => Map<String,dynamic>.from(x as Map)).toList();
+      final students = (response[1]['students'] as List).map((x) => Map<String,dynamic>.from(x as Map)).toList();
+      final staff = (response[2]['staff'] as List).map((x) => Map<String,dynamic>.from(x as Map)).toList();
+      if (!mounted) return false;
+      final codes = {for (final d in departments) _val(d, r'$id'): _val(d,'department_code')};
+      final staffNames = {for (final m in staff) _val(m,r'$id'): _val(m,'full_name')};
+      setState(() {
+        _departmentIds.clear(); _departmentRows.clear(); _departmentAliases.clear(); _departments.clear(); _batches.clear(); _hods.clear();
+        for (final d in departments) {
+          final code = _val(d,'department_code');
+          if (code.isEmpty || d['is_active']==false) continue;
+          _departmentRows[code]=d;
+          _departments.add(code); _departmentIds[code] = _val(d,r'$id');
+          _departmentAliases[code.toLowerCase()] = code;
+          _departmentAliases[_val(d,'department_name').trim().toLowerCase()] = code;
+          _batches[code] = (_batchRows[code] ?? []).map((b) => _batchLabel(b["admissionBatch"])).toList();
+          _hods[code] = staffNames[_val(d,'hod_staff_id')] ?? '';
+        }
+        _students.clear(); _studentRows.clear();
+        for (final row in students) {
+          final department = codes[_val(row,'department_id')] ?? '';
+          final batch = _batchLabel(row['admission_batch']);
+          final roll = _val(row,'roll_number'); _studentRows[roll] = row;
+          _students.add(AdminStudent(name:_val(row,'full_name'), roll:roll, email:_val(row,'email'), phone:_val(row,'phone'), parentPhone:_val(row,'parent_phone'), department:department, batch:batch));
+          if (department.isNotEmpty && batch.isNotEmpty) {
+            final batches = _batches.putIfAbsent(department, () => []);
+            if (!batches.contains(batch)) batches.add(batch);
+          }
+        }
+        for (final batches in _batches.values) { batches.sort((a,b) => b.compareTo(a)); }
+        _staff.clear(); _staffRows.clear();
+        for (final row in staff) {
+          final id = _val(row,'employee_id'); _staffRows[id] = row;
+          _staff.add(AdminStaff(name:_val(row,'full_name'), staffId:id, email:_val(row,'email'), phone:_val(row,'phone'), department:codes[_val(row,'department_id')] ?? ''));
+        }
+        _directoryReady = true;
+        if (_department != null && !_departments.contains(_department)) { _department = null; _section = null; _batch = null; _classId = null; }
+        if (_batch != null && !(_batches[_department] ?? []).contains(_batch)) _batch = null;
+        _clearSelections();
+      });
+      return true;
+    } catch (error) {
+      if (mounted) { setState(() => _directoryReady = false); _message('Could not load database records: $error'); }
+      return false;
+    } finally { _directoryLoading = false; }
+  }
+  Future<bool> _readyDirectory() async {
+    if (_directoryReady) return true;
+    if (_directoryLoading) { _message('Database records are loading. Please try again.'); return false; }
+    return _loadDirectory();
+  }
+  Future<void> _saveDirectory(Future<void> Function() save, String success,{String Function()? successMessage}) async {
+    if (_savingDirectory) { _message('A database save is already in progress.'); return; }
+    _savingDirectory = true;
+    try {
+      if (!await _readyDirectory()) return;
+      final capability = await EduTrackApi.instance.request('admin.registration.capabilities');
+      if (capability['version'] != 'academic-registration-v1') throw Exception('Registration service is unavailable.');
+      await save();
+      final refreshed = await _loadDirectory();
+      if (mounted && _department != null) {
+        await _loadBatches(_department!);
+        if (_batch != null) {await _loadClasses(_department!,_batch!);await _loadRoster(_department!, _batch!);}
+      }
+      final message=successMessage?.call()??success;
+      _message(refreshed ? message : message+' Could not refresh; reopen Admin to sync.');
+    } catch (error) { _message('Database save not completed: $error'); }
+    finally { _savingDirectory = false; }
+  }
+
   void _go(String page) {
+    if (page == 'Departments' && !_directoryLoading) _loadDirectory();
+    if (page == 'Notices') _loadAdminNotices();
+    if (page == 'Notifications') _loadSecurityEvents();
     setState(() {
       _page = page;
       _department = null;
       _section = null;
       _batch = null;
+      _classId = null;
       _tab = page == 'Home' ? 0 : page == 'Notifications' ? 1 : page == 'Settings' ? 2 : 0;
       _clearSelections();
     });
@@ -151,10 +253,12 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
     _selectedStudents.clear(); _selectedStaff.clear(); _selectedHods.clear();
     _selectedEvents.clear(); _selectedNotices.clear();
   }
-  bool get _isNested => _department != null || _section != null || _batch != null;
+  // Every non-home tab is a back destination, even when its hierarchy is empty.
+  bool get _isNested => _page != 'Home' || _department != null || _section != null || _batch != null || _classId != null;
   void _goBack() {
     setState(() {
-      if (_batch != null) { _batch = null; }
+      if(_classId!=null){_classId=null;_rosterIds=null;}
+      else if (_batch != null) { _batch = null; _section = null; _rosterIds = null; }
       else if (_section != null) { _section = null; }
       else if (_department != null) { _department = null; }
       else { _page = 'Home'; _tab = 0; }
@@ -186,33 +290,39 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
     }
   }
 
-  Future<bool> _confirmPassword(String action) async {
+  Future<bool> _confirmPassword(String action,{String? warning,String? failureMessage}) async {
     final c = TextEditingController();
-    final ok = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+    final route = DialogRoute<bool>(context: context, builder: (ctx) => AlertDialog(
       title: Text('Confirm $action'),
       content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+        if(warning!=null)...[Text(warning),const SizedBox(height:12)],
         Text('Enter the current Admin password to $action.'), const SizedBox(height: 12),
         TextField(controller: c, obscureText: true, autofocus: true, decoration: const InputDecoration(labelText: 'Admin password')),
       ]),
       actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-        FilledButton(onPressed: () => Navigator.pop(ctx, c.text == _password), child: const Text('Confirm'))],
+        FilledButton(onPressed: () => Navigator.pop(ctx, widget.initialPassword.isEmpty ? c.text.isNotEmpty : c.text == _password), child: const Text('Confirm'))],
     ));
-    c.dispose();
-    if (ok == false) _message('Incorrect password. Nothing was deleted.');
+    final ok = await Navigator.of(context).push(route);
+    await route.completed;
+    if(ok==true&&widget.initialPassword.isEmpty)_password=c.text; // freshly entered, memory only; server re-verifies on mutation
+    c.clear();c.dispose();
+    if (ok == false) _message(failureMessage??'Incorrect password. Nothing was deleted.');
     return ok == true;
   }
 
-  String _generateTemporaryPassword() {
-    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789@#';
-    final random = Random.secure();
-    return List.generate(12, (_) => chars[random.nextInt(chars.length)]).join();
+  Future<Map<String,dynamic>> _issueTemporary(String role,String loginId) async {
+    final row = role == 'student' ? _studentRows[loginId] : _staffRows[loginId];
+    if (row == null) throw Exception('Account is not registered.');
+    return EduTrackApi.instance.request('admin.accounts.generateTempPassword',payload:{'role':role,'id':row[r'$id']});
   }
 
   Future<void> _generateStudentTemporaryPassword(AdminStudent student) async {
-    final password = _generateTemporaryPassword();
-    final expiry = DateTime.now().add(const Duration(minutes: 5));
+    Map<String,dynamic> issued;
+    try { issued=await _issueTemporary('student',student.roll); } catch(e) { _message('Temporary password not issued: $e'); return; }
+    if(!mounted) return;
+    final password=issued['temporaryPassword'].toString();
+    final expiry=DateTime.parse(issued['expiresAt'].toString()).toLocal();
     setState(() => _studentCredentials[student.roll] = _TemporaryCredential(password, expiry));
-    _addEvent('Student temporary password generated', '${student.roll}; expires in 5 minutes');
     await showDialog<void>(context: context, builder: (ctx) => AlertDialog(
       title: const Text('Temporary Student Password'),
       content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -222,7 +332,7 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
         const SizedBox(height: 10),
         const Text('Valid for 5 minutes from generation. The student must set a new password after logging in.', style: TextStyle(fontSize: 12)),
         const SizedBox(height: 8),
-        const Text('Frontend preview only: login acceptance and expiry must be enforced by your authentication backend.', style: TextStyle(fontSize: 11, color: Colors.redAccent)),
+        const Text('This password is issued by the secure backend and can be used once.', style: TextStyle(fontSize: 11, color: Colors.redAccent)),
       ]),
       actions: [TextButton(onPressed: () { Clipboard.setData(ClipboardData(text: password)); Navigator.pop(ctx); _message('Temporary password copied.'); }, child: const Text('Copy & Close')),
         FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('Done'))],
@@ -270,175 +380,660 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
     c.dispose();
     if (value == null || !mounted) return;
     if (_departments.any((d) => d.toLowerCase() == value.toLowerCase())) { _message('This department already exists.'); return; }
-    setState(() { _departments.add(value); _batches[value] = []; _hods[value] = ''; });
-    _addEvent('Department added', value); _message('$value department added.');
+    final code = value.toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]+'), '-').replaceAll(RegExp(r'^-+|-+$'), '');
+    if (code.isEmpty || code.length > 20) { _message('Enter a department name or code up to 20 characters.'); return; }
+    await _saveDirectory(() async {
+      await EduTrackApi.instance.request('admin.departments.save', payload: {'departmentName': value, 'departmentCode': code, 'isActive': true});
+    }, '$value department added.');
   }
 
-  Future<String?> _chooseBatch(String department) async {
-    int? admission = 2025;
-    int? graduation = 2029;
-    final years = List<int>.generate(51, (i) => 2000 + i);
-    return showDialog<String>(context: context, builder: (ctx) => StatefulBuilder(builder: (ctx, setDialog) => AlertDialog(
-      title: const Text('Create Admission Batch'),
-      content: Column(mainAxisSize: MainAxisSize.min, children: [
-        Align(alignment: Alignment.centerLeft, child: Text('Department: $department', style: const TextStyle(fontWeight: FontWeight.w600))),
-        const SizedBox(height: 12),
-        DropdownButtonFormField<int>(value: admission, decoration: const InputDecoration(labelText: 'Admission Year'),
-          items: years.map((y) => DropdownMenuItem(value: y, child: Text('$y'))).toList(),
-          onChanged: (v) { if (v == null) return; setDialog(() { admission = v; if (graduation != null && graduation! <= v) graduation = v + 4; }); }),
-        const SizedBox(height: 12),
-        DropdownButtonFormField<int>(value: graduation, decoration: const InputDecoration(labelText: 'Graduation Year'),
-          items: years.where((y) => admission == null || y > admission!).map((y) => DropdownMenuItem(value: y, child: Text('$y'))).toList(),
-          onChanged: (v) => setDialog(() => graduation = v)),
-        const SizedBox(height: 12),
-        Text('Batch: ${admission ?? '—'}-${graduation ?? '—'}', style: const TextStyle(fontWeight: FontWeight.bold, color: adminBlue)),
+  Future<void> _editDepartment(String department) async {
+    final row=_departmentRows[department];
+    if(row==null)return;
+    final name=TextEditingController(text:_val(row,'department_name'));
+    final code=TextEditingController(text:_val(row,'department_code'));
+    final route=DialogRoute<Map<String,dynamic>>(context:context,builder:(ctx)=>AlertDialog(
+      title:const Text('Edit Department'),
+      content:Column(mainAxisSize:MainAxisSize.min,children:[
+        TextField(controller:name,decoration:const InputDecoration(labelText:'Department name')),
+        TextField(controller:code,decoration:const InputDecoration(labelText:'Department code')),
       ]),
-      actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-        FilledButton(onPressed: admission != null && graduation != null && graduation! > admission! ? () => Navigator.pop(ctx, '$admission-$graduation') : null, child: const Text('Create Batch'))],
-    )));
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cancel')),
+        FilledButton(onPressed:(){if(name.text.trim().isNotEmpty && code.text.trim().isNotEmpty)Navigator.pop(ctx,{
+          'id':row[r'$id'],'departmentName':name.text.trim(),'departmentCode':code.text.trim().toUpperCase(),
+          'description':row['description']??'','isActive':true,
+        });},child:const Text('Save Department'))],
+    ));
+    final input=await Navigator.of(context).push(route);await route.completed;name.dispose();code.dispose();
+    if(input==null || !mounted)return;
+    if(!await _confirmPassword('edit department',failureMessage:'Incorrect password. No department changes were saved.')||!mounted)return;
+    await _saveDirectory(()async{await EduTrackApi.instance.request('admin.departments.save',payload:{...input,'confirmPassword':_password});},'Department updated.');
+  }
+
+  Future<void> _removeDepartment(String department) async {
+    final row=_departmentRows[department];
+    if(row==null)return;
+    final approved=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+      title:const Text('Delete unused department?'),
+      content:Text('Delete '+department+'? A department with classes, batches, staff, students or academic records cannot be deleted.'),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),
+        FilledButton(style:FilledButton.styleFrom(backgroundColor:Colors.red),onPressed:()=>Navigator.pop(ctx,true),child:const Text('Delete Department'))],
+    ));
+    if(approved!=true || !mounted)return;
+    if(!await _confirmPassword('delete department')||!mounted)return;
+    await _saveDirectory(()async{await EduTrackApi.instance.request('admin.departments.remove',payload:{
+      'departmentId':row[r'$id'],'confirm':true,'confirmPassword':_password,
+    });},'Unused department deleted.');
+  }
+
+  Map<String,dynamic>? _batchRow(String department, String batch) {
+    for (final row in _batchRows[department] ?? <Map<String,dynamic>>[]) {
+      if (_batchLabel(row['admissionBatch']) == batch) return row;
+    }
+    return null;
+  }
+
+  Future<bool> _loadBatches(String department) async {
+    if (!mounted) return false;
+    setState(() { _loadingBatches = true; _batchError = null; });
+    try {
+      final response = await EduTrackApi.instance.request('admin.batches.list', payload:{'departmentId':_departmentId(department)});
+      final rows = _mappedRows(response['batches']);
+      if (!mounted) return false;
+      setState(() {
+        _batchRows[department] = rows;
+        _batches[department] = rows.map((r)=>_batchLabel(r['admissionBatch'])).toList();
+      });
+      return true;
+    } catch(e) {
+      if (mounted) setState(() => _batchError = 'Could not load batches: $e');
+      return false;
+    } finally {if(mounted)setState(()=>_loadingBatches=false);}
+  }
+
+  Map<String,dynamic>? _selectedClassRow() {
+    if(_department==null || _batch==null || _classId==null)return null;
+    final parent=_batchRow(_department!,_batch!);
+    for(final row in _classRows[parent?['id']]??<Map<String,dynamic>>[]){
+      if(row['id']==_classId)return row;
+    }
+    return null;
+  }
+
+  Future<bool> _loadClasses(String department,String batch) async {
+    final id=_batchRow(department,batch)?['id'];
+    if(id==null)return false;
+    setState((){_loadingClasses=true;_classError=null;});
+    try{
+      final result=await EduTrackApi.instance.request('admin.batchClasses.list',payload:{'batchId':id});
+      if(!mounted)return false;
+      setState(()=>_classRows[id.toString()]=_mappedRows(result['classes']));
+      return true;
+    }catch(e){if(mounted)setState(()=>_classError='Could not load classes: $e');return false;}
+    finally{if(mounted)setState(()=>_loadingClasses=false);}
+  }
+
+  Future<void> _loadRoster(String department,String batch) async {
+    final info=_batchRow(department,batch);
+    final classId=_classId;
+    if(info?['id']==null || classId==null)return;
+    setState((){_loadingRoster=true;_rosterIds=null;_rosterError=null;});
+    try{
+      final response=await EduTrackApi.instance.request('admin.batchClasses.students',payload:{'batchId':info!['id'],'classId':classId});
+      if(!mounted || _department!=department || _batch!=batch || _classId!=classId)return;
+      setState(()=>_rosterIds=_mappedRows(response['students']).map((r)=>_val(r,r'$id')).toSet());
+    }catch(e){if(mounted && _department==department && _batch==batch && _classId==classId)setState(()=>_rosterError='Could not load students: $e');}
+    finally{if(mounted)setState(()=>_loadingRoster=false);}
+  }
+
+  Future<void> _openBatch(String department,String batch) async {
+    final row=_batchRow(department,batch);
+    if(row==null || !mounted)return;
+    setState((){_section='Classes';_batch=batch;_classId=null;_classError=null;_selectedStudents.clear();});
+    if(row['id']!=null)await _loadClasses(department,batch);
+  }
+
+  Future<void> _openClass(Map<String,dynamic> row) async {
+    if(_department==null || _batch==null || row['id']==null)return;
+    setState((){_classId=row['id'].toString();_selectedStudents.clear();});
+    await _loadRoster(_department!,_batch!);
+  }
+
+  Future<String?> _chooseBatch(String department,{Map<String,dynamic>? row}) async {
+    final registered=row?['id']!=null;
+    final editing=row!=null;
+    final startValue=(row?['startYear']??row?['admissionBatch']??DateTime.now().year).toString();
+    final endValue=(row?['endYear']??((int.tryParse(startValue)??DateTime.now().year)+4)).toString();
+    final startYear=TextEditingController(text:startValue),endYear=TextEditingController(text:endValue);
+    final route=DialogRoute<Map<String,dynamic>>(context:context,builder:(ctx)=>AlertDialog(
+      title:Text(editing?'Edit Academic Batch':'Create Academic Batch'),
+      content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+        Align(alignment:Alignment.centerLeft,child:Text('Department: $department')),
+        TextField(controller:startYear,readOnly:row!=null,keyboardType:TextInputType.number,decoration:const InputDecoration(labelText:'Academic Start Year')),
+        TextField(controller:endYear,keyboardType:TextInputType.number,decoration:const InputDecoration(labelText:'Academic End Year')),
+      ])),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cancel')),
+        FilledButton(onPressed:(){
+          final first=int.tryParse(startYear.text.trim()),last=int.tryParse(endYear.text.trim());
+          if(first==null || last==null || first<1900 || last>2199 || last<=first){_message('Enter valid academic start and end years.');return;}
+          Navigator.pop(ctx,{'departmentId':_departmentId(department),'startYear':first,'endYear':last,if(registered)'id':row!['id']});
+        },child:Text(editing?'Save Batch':'Create Batch'))],
+    ));
+    final result=await Navigator.of(context).push(route);await route.completed;
+    startYear.dispose();endYear.dispose();
+    if(result==null || !mounted || _savingBatch)return null;
+    if(registered && (!await _confirmPassword('edit batch',failureMessage:'Incorrect password. No batch changes were saved.')||!mounted))return null;
+    _savingBatch=true;
+    try{
+      final response=await EduTrackApi.instance.request('admin.batches.save',payload:{...result,if(registered)'confirmPassword':_password});
+      final returned=response['batch'];
+      await _loadBatches(department);
+      if(returned is Map && returned['id']!=null && mounted){
+        final batch=Map<String,dynamic>.from(returned);
+        final key=_batchLabel(batch['admissionBatch']??result['startYear']);
+        // Prefer the canonical returned row over an eventually-consistent
+        // department list still reporting the inferred admission cohort.
+        if(_batchRow(department,key)?['id']!=batch['id'] ||
+            _batchRow(department,key)?['label']!=batch['label']){
+          setState((){
+            final rows=_batchRows.putIfAbsent(department,()=>[]);
+            rows.removeWhere((r)=>_batchLabel(r['admissionBatch'])==key);
+            rows.add(batch);
+            final labels=_batches.putIfAbsent(department,()=>[]);
+            if(!labels.contains(key))labels.add(key);
+          });
+        }
+      }
+      if(_batch!=null && _department==department)await _loadClasses(department,_batch!);
+      _message(editing?'Batch updated.':'Batch created.');
+      return _batchLabel(result['startYear']);
+    }catch(e){_message('Batch save not completed: $e');return null;}
+    finally{_savingBatch=false;}
+  }
+
+  Future<void> _editClass({Map<String,dynamic>? row}) async {
+    if(_department==null || _batch==null || _savingClass || _savingBatch)return;
+    final department=_department!,batchKey=_batch!;
+    final cohort=_batchRow(department,batchKey);
+    if(cohort==null)return;
+    var batchId=cohort['id']?.toString();
+    final legacy=batchId==null;
+    if(legacy && row!=null)return;
+    final start=_batchYear(batchKey);
+    final name=TextEditingController(text:row?['className']?.toString()??'');
+    final startYear=TextEditingController(text:start.toString());
+    final endYear=TextEditingController(text:(start+4).toString());
+    final route=DialogRoute<Map<String,dynamic>>(context:context,builder:(ctx)=>AlertDialog(
+      title:Text(row==null?'Add Class':'Edit Class'),
+      content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+        TextField(controller:name,decoration:const InputDecoration(labelText:'Class Name',hintText:'Example: CSE A')),
+        if(legacy)...[
+          TextField(controller:startYear,readOnly:true,keyboardType:TextInputType.number,decoration:const InputDecoration(labelText:'Academic Start Year')),
+          TextField(controller:endYear,keyboardType:TextInputType.number,decoration:const InputDecoration(labelText:'Academic End Year')),
+        ],
+      ])),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cancel')),
+        FilledButton(onPressed:(){
+          if(name.text.trim().isEmpty)return;
+          final end=int.tryParse(endYear.text.trim());
+          if(legacy && (end==null || end<=start || end>2199)){
+            _message('Enter a valid academic end year.');return;
+          }
+          Navigator.pop(ctx,{'className':name.text.trim(),if(legacy)'endYear':end});
+        },child:Text(row==null?'Add Class':'Save Class'))],
+    ));
+    final value=await Navigator.of(context).push(route);await route.completed;
+    name.dispose();startYear.dispose();endYear.dispose();
+    if(value==null || !mounted)return;
+    if(row!=null && (!await _confirmPassword('edit class',failureMessage:'Incorrect password. No class changes were saved.')||!mounted))return;
+    if(_department!=department || _batch!=batchKey || _savingClass || _savingBatch)return;
+    setState(()=>_savingClass=true);
+    bool registeredNow=false;
+    try{
+      if(legacy){
+        final response=await EduTrackApi.instance.request('admin.batches.save',payload:{
+          'departmentId':_departmentId(department),'startYear':start,'endYear':value['endYear'],
+        });
+        final returned=response['batch'];
+        await _loadBatches(department);
+        if(returned is Map && returned['id']!=null && mounted){
+          final canonical=Map<String,dynamic>.from(returned);
+          // The returned persisted ID is authoritative even when the list
+          // response still reflects the earlier inferred cohort.
+          batchId=canonical['id'].toString();
+          setState((){
+            final rows=_batchRows.putIfAbsent(department,()=>[]);
+            rows.removeWhere((r)=>_batchLabel(r['admissionBatch'])==batchKey);
+            rows.add(canonical);
+            final labels=_batches.putIfAbsent(department,()=>[]);
+            if(!labels.contains(batchKey))labels.add(batchKey);
+          });
+          registeredNow=true;
+        }else{
+          throw Exception('Batch setup response did not contain its registered ID. Refresh this batch before retrying.');
+        }
+      }
+
+      await EduTrackApi.instance.request('admin.batchClasses.save',payload:{
+        'batchId':batchId,'className':value['className'],if(row!=null)'id':row['id'],if(row!=null)'confirmPassword':_password,
+      });
+      if(mounted && _department==department && _batch==batchKey)await _loadClasses(department,batchKey);
+      _message(row==null?'Class created.':'Class updated.');
+    }catch(e){
+      if(legacy && mounted){
+        if(!registeredNow)await _loadBatches(department);
+        if(_department==department && _batch==batchKey)await _loadClasses(department,batchKey);
+      }
+      _message(registeredNow?'Batch saved, but class creation was not completed. Retry Add Class. $e':'Class save not completed: $e');
+    }
+    finally{if(mounted)setState(()=>_savingClass=false);}
+  }
+
+  Future<void> _removeClass(Map<String,dynamic> row) async {
+    if(_department==null || _batch==null || _savingClass)return;
+    final batchId=_batchRow(_department!,_batch!)?['id'];
+    if(batchId==null)return;
+    final approved=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+      title:const Text('Remove unused class?'),
+      content:Text('Remove '+_val(row,'className')+'? Classes with linked students, subjects or academic records cannot be removed.'),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),
+        FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Remove'))],
+    ));
+    if(approved!=true || !mounted)return;
+    if(!await _confirmPassword('delete class')||!mounted)return;
+    _savingClass=true;
+    try{
+      await EduTrackApi.instance.request('admin.batchClasses.remove',payload:{'batchId':batchId,'classId':row['id'],'confirm':true,'confirmPassword':_password});
+      if(_department!=null && _batch!=null)await _loadClasses(_department!,_batch!);
+      _message('Unused class removed.');
+    }catch(e){_message('Class removal not completed: $e');}
+    finally{_savingClass=false;}
+  }
+
+  Future<void> _removeBatch(String department,Map<String,dynamic> row) async {
+    final id=row['id'];
+    if(id==null){
+      await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(
+        title:const Text('Cannot delete batch'),
+        content:const Text('This inferred batch contains existing student records. Linked students must remain intact. No batch or student records were deleted.'),
+        actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('OK'))],
+      ));
+      return;
+    }
+    if(_savingBatch)return;
+    final confirmed=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+      title:const Text('Delete unused batch?'),
+      content:Text('Delete '+_val(row,'label')+'? Batches with classes, students or academic records cannot be deleted.'),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),
+        FilledButton(style:FilledButton.styleFrom(backgroundColor:Colors.red),onPressed:()=>Navigator.pop(ctx,true),child:const Text('Delete Batch'))],
+    ));
+    if(confirmed!=true || !mounted)return;
+    if(!await _confirmPassword('delete batch')||!mounted)return;
+    _savingBatch=true;
+    try{
+      await EduTrackApi.instance.request('admin.batches.remove',payload:{'batchId':id,'confirm':true,'confirmPassword':_password});
+      await _loadBatches(department);
+      _message('Unused batch deleted.');
+    }catch(e){_message('Batch deletion not completed: $e');}
+    finally{_savingBatch=false;}
   }
 
   Future<void> _addBatch() async {
-    if (_department == null) return;
-    final department = _department!;
-    final value = await _chooseBatch(department);
-    if (value == null || !mounted) return;
-    final batches = _batches.putIfAbsent(department, () => []);
-    if (batches.contains(value)) { _message('This batch already exists.'); return; }
-    setState(() { batches.add(value); batches.sort((a, b) => b.compareTo(a)); });
-    _addEvent('Admission batch created', '$department · $value'); _message('New batch created.');
+    if(_department!=null)await _chooseBatch(_department!);
+  }
+
+  Future<void> _linkStudents(Map<String,dynamic> row) async {
+    final id=row['id'];
+    if(id==null || _classId==null || _savingBatch)return;
+    final confirmed=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+      title:const Text('Link unassigned students?'),
+      content:Text('Link '+row['unassignedCount'].toString()+' unassigned students from this admission batch to '+(_selectedClassRow()?['className']?.toString()??'the selected class')+'? Existing assignments will not change.'),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),
+        FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Link Students'))],
+    ));
+    if(confirmed!=true || !mounted)return;
+    _savingBatch=true;
+    try{
+      await EduTrackApi.instance.request('admin.batches.linkStudents',payload:{'batchId':id,'classId':_classId,'confirm':true});
+      await _loadDirectory();
+      if(_department!=null){await _loadBatches(_department!);if(_batch!=null){await _loadClasses(_department!,_batch!);await _loadRoster(_department!,_batch!);}}
+      _message('Unassigned student enrollment refreshed.');
+    }catch(e){_message('Enrollment not completed: $e');}
+    finally{_savingBatch=false;}
   }
 
   // Student add/edit/import
   Future<void> _editStudent({AdminStudent? student}) async {
+    if (!await _readyDirectory() || !mounted) return;
+    if (_departments.isEmpty) { _message('Add a department first.'); return; }
     final name = TextEditingController(text: student?.name ?? '');
     final roll = TextEditingController(text: student?.roll ?? '');
     final email = TextEditingController(text: student?.email ?? '');
     final phone = TextEditingController(text: student?.phone ?? '');
     final parent = TextEditingController(text: student?.parentPhone ?? '');
+    final selectedClassId=_classId;
     String department = student?.department ?? _department ?? _departments.first;
-    String batch = student?.batch ?? ((_batches[department] ?? []).isNotEmpty ? _batches[department]!.first : '');
-    final result = await showDialog<bool>(context: context, builder: (ctx) => StatefulBuilder(builder: (ctx, setDialog) => AlertDialog(
+    String batch = student?.batch ?? (_department == department && _batch != null ? _batch! : ((_batches[department] ?? []).isNotEmpty ? _batches[department]!.first : ''));
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final route = DialogRoute<bool>(context: context, themes: InheritedTheme.capture(from: context, to: navigator.context), builder: (ctx) => StatefulBuilder(builder: (ctx, setDialog) => AlertDialog(
       title: Text(student == null ? 'Add Student' : 'Edit Student'),
       content: SizedBox(width: 460, child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
-        TextField(controller: name, decoration: const InputDecoration(labelText: 'Student Name')),
-        TextField(controller: roll, decoration: const InputDecoration(labelText: 'Roll Number / Student ID')),
+        TextField(controller: name, onChanged: (_) => setDialog(() {}), decoration: const InputDecoration(labelText: 'Student Name')),
+        TextField(controller: roll, onChanged: (_) => setDialog(() {}), decoration: const InputDecoration(labelText: 'Roll Number / Student ID')),
         TextField(controller: email, keyboardType: TextInputType.emailAddress, decoration: const InputDecoration(labelText: 'Email')),
         TextField(controller: phone, keyboardType: TextInputType.phone, decoration: const InputDecoration(labelText: 'Phone Number')),
         TextField(controller: parent, keyboardType: TextInputType.phone, decoration: const InputDecoration(labelText: 'Parent Phone Number')),
         const SizedBox(height: 12),
         DropdownButtonFormField<String>(value: department, decoration: const InputDecoration(labelText: 'Department'),
           items: _departments.map((d) => DropdownMenuItem(value: d, child: Text(d))).toList(),
-          onChanged: (v) { if (v == null) return; setDialog(() { department = v; final bs = _batches[v] ?? []; batch = bs.isNotEmpty ? bs.first : ''; }); }),
+          onChanged: selectedClassId!=null?null:(v) async { if(v==null)return; await _loadBatches(v); if(!ctx.mounted)return; setDialog((){department=v;final bs=_batches[v]??[];batch=bs.isNotEmpty?bs.first:'';}); }),
         const SizedBox(height: 10),
         DropdownButtonFormField<String>(value: batch.isEmpty ? null : batch, decoration: const InputDecoration(labelText: 'Admission Batch'),
-          items: (_batches[department] ?? []).map((b) => DropdownMenuItem(value: b, child: Text(b))).toList(),
-          onChanged: (v) { if (v != null) setDialog(() => batch = v); }),
-        Align(alignment: Alignment.centerLeft, child: TextButton.icon(onPressed: () async {
+          items: (_batches[department] ?? []).map((b) => DropdownMenuItem(value: b, child: Text(_batchRow(department,b)?['label']?.toString()??b))).toList(),
+          onChanged: selectedClassId!=null?null:(v) { if (v != null) setDialog(() => batch = v); }),
+        if(selectedClassId==null)Align(alignment: Alignment.centerLeft, child: TextButton.icon(onPressed: () async {
           final newBatch = await _chooseBatch(department);
           if (newBatch == null || !mounted) return;
-          final bs = _batches.putIfAbsent(department, () => []);
-          if (!bs.contains(newBatch)) setState(() => bs.add(newBatch));
+          if (!ctx.mounted) return;
+
           setDialog(() => batch = newBatch);
         }, icon: const Icon(Icons.add), label: const Text('Create a batch'))),
       ]))),
       actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
         FilledButton(onPressed: name.text.trim().isNotEmpty && roll.text.trim().isNotEmpty && batch.isNotEmpty ? () => Navigator.pop(ctx, true) : null, child: const Text('Save Student'))],
     )));
+    final result = await navigator.push(route);
+    await route.completed;
     if (result == true && mounted) {
-      final newRoll = roll.text.trim();
-      final duplicate = _students.any((s) => s.roll.toLowerCase() == newRoll.toLowerCase() && s.roll != student?.roll);
-      if (duplicate) { _message('This student ID already exists.'); }
+      final newRoll = roll.text.trim().toLowerCase();
+      final newEmail = email.text.trim().toLowerCase();
+      final duplicate = _students.any((s)=>s.roll.toLowerCase()==newRoll && s.roll!=student?.roll);
+      if(duplicate){_message('This student ID already exists.');}
       else {
-        final updated = AdminStudent(name: name.text.trim(), roll: newRoll, email: email.text.trim(), phone: phone.text.trim(), parentPhone: parent.text.trim(), department: department, batch: batch);
-        setState(() { if (student == null) { _students.add(updated); } else { final i = _students.indexWhere((s) => s.roll == student.roll); if (i >= 0) _students[i] = updated; } _selectedStudents.clear(); });
-        _addEvent(student == null ? 'Student added' : 'Student updated', '${updated.name} · ${updated.roll}');
-        _message(student == null ? 'Student added successfully.' : 'Student details updated.');
+        final existing = student == null ? null : _studentRows[student.roll];
+        if(student!=null && existing==null){_message('Student record no longer exists.');}
+        else {
+          final identityChanged=existing!=null &&
+              (newRoll!=_val(existing,'roll_number').trim().toLowerCase() || newEmail!=_val(existing,'email').trim().toLowerCase());
+          final approved=!identityChanged || await _confirmPassword('change student login details',
+            warning:'This changes the student login ID or email. If the student still uses their original initial password, the new ID becomes their initial password. Their personal password stays the same if already changed. They must sign in again. No changes will be saved if you cancel.',
+            failureMessage:'Incorrect password. No student changes were saved.');
+          if(approved && mounted){
+            var initialPasswordUpdated=false;
+            await _saveDirectory(() async {
+              String canonicalRoll=newRoll,canonicalEmail=newEmail;
+              var identitySaved=false,requiresRecovery=false;
+              try{
+                if(identityChanged){
+                  final identity=await EduTrackApi.instance.request('admin.students.identity.update',payload:{
+                    'id':existing[r'$id'],'rollNumber':newRoll,'email':newEmail,'confirmPassword':_password,
+                  });
+                  identitySaved=identity['changed']==true;
+                  initialPasswordUpdated=identity['initialPasswordUpdated']==true;
+                  requiresRecovery=identity['requiresRecovery']==true;
+                  if(requiresRecovery)throw Exception('Student identity update requires recovery.');
+                  final updated=identity['student'];
+                  if(updated is! Map || updated['roll_number']==null || updated['email']==null){
+                    throw Exception('Identity update response did not include student details.');
+                  }
+                  canonicalRoll=updated['roll_number'].toString();
+                  canonicalEmail=updated['email'].toString();
+                  if(mounted && student!=null)setState(()=>_studentCredentials.remove(student.roll));
+                }
+                await EduTrackApi.instance.request('admin.students.save',payload:{
+                  if(existing!=null)'id':existing[r'$id'],
+                  'fullName':name.text.trim(),'rollNumber':canonicalRoll,'email':canonicalEmail,
+                  'phone':phone.text.trim(),'parentPhone':parent.text.trim(),
+                  'departmentId':_departmentId(department),'admissionBatch':_batchYear(batch),if(selectedClassId!=null)'classId':selectedClassId,
+                  if(existing!=null)'accountStatus':existing['account_status'],
+                });
+              }catch(e){
+                if(identityChanged){
+                  await _loadDirectory();
+                  if(mounted && _department!=null){await _loadBatches(_department!);if(_batch!=null){await _loadClasses(_department!,_batch!);await _loadRoster(_department!,_batch!);}}
+                  if(requiresRecovery)throw Exception('Student login details require account recovery. Remaining profile edits were not saved. Check the refreshed account before retrying.');
+                  if(identitySaved)throw Exception('Login ID or email was updated, but the remaining student details were not saved. '+(initialPasswordUpdated?'The new Student ID is the initial password. ':'')+'Reopen the current record to retry.');
+                  throw Exception('Could not confirm the complete identity update. Student records refreshed; check the current login details before retrying.');
+                }
+                rethrow;
+              }
+            },student==null?'Student added successfully.':identityChanged?'Student login and profile updated. The student must sign in again.':'Student details updated.',successMessage:()=>initialPasswordUpdated?'Student login and profile updated. The new Student ID is the initial password; sign in and change it.':student==null?'Student added successfully.':identityChanged?'Student login and profile updated. The existing password is unchanged; the student must sign in again.':'Student details updated.');
+          }
+        }
       }
     }
     name.dispose(); roll.dispose(); email.dispose(); phone.dispose(); parent.dispose();
   }
 
-  Future<void> _importStudents() async {
-    final result = await importStudentsFromExcel(context: context, departments: _departments, existingRolls: _students.map((s) => s.roll).toSet());
-    if (result == null || !mounted) return;
-    setState(() {
-      for (final item in result.students) {
-        final batches = _batches.putIfAbsent(item.department, () => []);
-        if (!batches.contains(item.batch)) batches.add(item.batch);
-        _students.add(AdminStudent(name: item.name, roll: item.roll, email: item.email, phone: item.phone, parentPhone: item.parentPhone, department: item.department, batch: item.batch));
-      }
-    });
-    _addEvent('Excel student import', '${result.students.length} added; ${result.duplicates} duplicates; ${result.invalid} invalid');
-    _message('${result.students.length} students imported. ${result.duplicates} duplicates and ${result.invalid} invalid rows skipped.');
+  bool _importFlowOpen=false;
+
+  Future<Map<String,dynamic>?> _chooseImportOption({
+    required String title,
+    required List<Map<String,dynamic>> options,
+    required String Function(Map<String,dynamic>) label,
+    required String emptyMessage,
+  }) async {
+    if(!mounted)return null;
+    return showDialog<Map<String,dynamic>>(context:context,builder:(ctx)=>AlertDialog(
+      title:Text(title),
+      content:options.isEmpty?Text(emptyMessage):SizedBox(width:420,height:300,child:ListView(
+        children:options.map((row)=>ListTile(
+          title:Text(label(row)),trailing:const Icon(Icons.chevron_right),
+          onTap:()=>Navigator.pop(ctx,row),
+        )).toList(),
+      )),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cancel'))],
+    ));
   }
 
-  Future<void> _deleteStudent(AdminStudent student) async {
-    if (!await _confirmPassword('delete ${student.name}') || !mounted) return;
-    setState(() { _students.removeWhere((s) => s.roll == student.roll); _selectedStudents.remove(student.roll); _studentCredentials.remove(student.roll); });
-    _addEvent('Student deleted', '${student.name} · ${student.roll}'); _message('Student deleted.');
+  Future<_ImportDestination?> _chooseImportDestination() async {
+    if(!await _loadDirectory() || !mounted)return null;
+    final department=await _chooseImportOption(title:'Choose Department',
+      options:_departments.map((code)=>_departmentRows[code]).whereType<Map<String,dynamic>>().toList(),
+      label:(row)=>_val(row,'department_code'),
+      emptyMessage:'No active departments are available for import. Create a department and class first.');
+    if(department==null || !mounted)return null;
+    final departmentId=_val(department,r'$id'),code=_val(department,'department_code');
+    try{
+      final batchResponse=await EduTrackApi.instance.request('admin.batches.list',payload:{'departmentId':departmentId});
+      if(!mounted)return null;
+      final batchOptions=_mappedRows(batchResponse['batches']).where((row)=>
+        row['id']!=null && row['isActive']!=false && row['legacy']!=true &&
+        int.tryParse((row['admissionBatch']??row['startYear']).toString())!=null).toList();
+      final batch=await _chooseImportOption(title:'Choose Batch',options:batchOptions,
+        label:(row)=>_val(row,'label'),emptyMessage:'No registered active batches exist in this department. Create a batch and class first.');
+      if(batch==null || !mounted)return null;
+      final batchId=_val(batch,'id');
+      final admissionYear=int.parse((batch['admissionBatch']??batch['startYear']).toString());
+      final classResponse=await EduTrackApi.instance.request('admin.batchClasses.list',payload:{'batchId':batchId});
+      if(!mounted)return null;
+      final classOptions=_mappedRows(classResponse['classes']).where((row)=>row['id']!=null && row['isActive']==true).toList();
+      final section=await _chooseImportOption(title:'Choose Class',options:classOptions,
+        label:(row)=>_val(row,'className'),emptyMessage:'No active classes exist in this batch. Add a class first.');
+      if(section==null || !mounted)return null;
+      return _ImportDestination(department:code,departmentId:departmentId,
+        admissionYear:admissionYear,classId:_val(section,'id'),className:_val(section,'className'));
+    }catch(e){_message('Could not load import destinations: $e');return null;}
   }
-  Future<void> _deleteSelectedStudents() async {
-    if (_selectedStudents.isEmpty || !await _confirmPassword('delete selected students') || !mounted) return;
-    final count = _selectedStudents.length;
-    setState(() { _students.removeWhere((s) => _selectedStudents.contains(s.roll)); for (final id in _selectedStudents) { _studentCredentials.remove(id); } _selectedStudents.clear(); });
-    _addEvent('Students deleted', '$count student records removed'); _message('$count students deleted.');
+
+  Future<void> _importStudents() async {
+    if(_importFlowOpen || _savingDirectory)return;
+    _importFlowOpen=true;
+    try{
+      if(!await _readyDirectory() || !mounted)return;
+      _ImportDestination? destination;
+      if(_classId!=null && _department!=null && _batch!=null){
+        final section=_selectedClassRow();
+        if(section==null || section['isActive']==false){_message('Select an active class before importing Excel records.');return;}
+        destination=_ImportDestination(department:_department!,departmentId:_departmentId(_department!),
+          admissionYear:_batchYear(_batch!),classId:_classId!,className:_val(section,'className'));
+      }else{
+        destination=await _chooseImportDestination();
+      }
+      if(destination==null || !mounted)return;
+      final target=destination;
+      final result=await importStudentsFromExcel(context:context,departments:_departments,
+        departmentAliases:_departmentAliases,existingRolls:_students.map((s)=>s.roll).toSet(),
+        expectedDepartment:target.department,expectedAdmissionYear:target.admissionYear,
+        targetClassLabel:target.className);
+      if(result==null || !mounted || result.students.isEmpty)return;
+      if(result.students.length>200){_message('Import up to 200 students at a time.');return;}
+      if(result.students.any((item)=>item.department!=target.department || _batchYear(item.batch)!=target.admissionYear)){
+        _message('Excel students must match this class department and admission year. No records imported.');return;
+      }
+      if(_savingDirectory){_message('A database save is already in progress.');return;}
+      _savingDirectory=true;
+      try{
+        final rows=result.students.map((item)=>{
+          'fullName':item.name,'rollNumber':item.roll,'email':item.email,
+          'phone':item.phone,'parentPhone':item.parentPhone,
+          'departmentId':target.departmentId,'admissionBatch':target.admissionYear,'classId':target.classId,
+        }).toList();
+        final imported=await EduTrackApi.instance.request('admin.students.import',payload:{'students':rows});
+        final created=imported['createdCount']??0,skipped=imported['skippedCount']??0;
+        final refreshed=await _loadDirectory();
+        if(mounted && _department!=null){
+          await _loadBatches(_department!);
+          if(_batch!=null){await _loadClasses(_department!,_batch!);await _loadRoster(_department!,_batch!);}
+        }
+        _message(created.toString()+' students imported. '+skipped.toString()+' skipped by database; '+result.duplicates.toString()+' duplicate and '+result.invalid.toString()+' invalid rows skipped in preview.'+(refreshed?'':' Reopen Admin to refresh.'));
+      }catch(e){_message('Excel import not completed: $e');}
+      finally{_savingDirectory=false;}
+    }finally{_importFlowOpen=false;}
   }
+
+  Future<void> _removeAccounts(String role,List<String> logins) async {
+    if(logins.isEmpty)return;
+    final cascade = role == 'student';
+    final staffRemoval = role == 'staff';
+    if(cascade){
+      final approved = await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+        title:const Text('Permanently delete students?'),
+        content:Text('This permanently deletes '+logins.length.toString()+' selected student account(s) and their linked personal academic records, including attendance and submissions where applicable. This cannot be undone. Shared class records and other students are not being deleted.'),
+        actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),
+          FilledButton(style:FilledButton.styleFrom(backgroundColor:Colors.red),onPressed:()=>Navigator.pop(ctx,true),child:const Text('Continue to Confirm'))],
+      ));
+      if(approved!=true || !mounted)return;
+    }
+    if(staffRemoval){
+      final approved=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+        title:const Text('Permanently delete staff?'),
+        content:Text('This permanently removes '+logins.length.toString()+' selected staff account(s), their staff profiles and sign-in access. Student attendance, assignments, submissions and other academic records will be preserved. This cannot be undone.'),
+        actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),
+          FilledButton(style:FilledButton.styleFrom(backgroundColor:Colors.red),onPressed:()=>Navigator.pop(ctx,true),child:const Text('Continue to Confirm'))],
+      ));
+      if(approved!=true || !mounted)return;
+    }
+    if(!await _confirmPassword('delete selected $role accounts')||!mounted)return;
+    try{
+      final rows=role=='student'?_studentRows:_staffRows;
+      final ids=logins.map((id)=>rows[id]?[r'$id']?.toString()??'').toList();
+      if(ids.any((id)=>id.isEmpty))throw Exception('Select existing registered accounts.');
+      final result=await EduTrackApi.instance.request('admin.accounts.delete',payload:{'role':role,'ids':ids,'confirmPassword':_password,if(cascade)'confirmCascade':true,if(staffRemoval)'confirmStaffRemoval':true});
+      await _loadDirectory();
+      if(mounted && _department!=null){
+        await _loadBatches(_department!);
+        if(_batch!=null){await _loadClasses(_department!,_batch!);await _loadRoster(_department!,_batch!);}
+      }
+      _message(cascade ? result['deletedCount'].toString()+' student accounts permanently deleted.' : result['deletedCount'].toString()+' staff accounts permanently removed. Student records retained.');
+    }catch(e){await _loadDirectory();_message('Account deletion not completed: $e');}
+  }
+  Future<void> _deleteStudent(AdminStudent student) => _removeAccounts('student',[student.roll]);
+  Future<void> _deleteSelectedStudents() => _removeAccounts('student',_selectedStudents.toList());
 
   // Staff
   Future<void> _editStaff({AdminStaff? member}) async {
+    if (!await _readyDirectory() || !mounted) return;
+    if (_departments.isEmpty) { _message('Add a department first.'); return; }
     final name = TextEditingController(text: member?.name ?? '');
     final id = TextEditingController(text: member?.staffId ?? '');
     final email = TextEditingController(text: member?.email ?? '');
     final phone = TextEditingController(text: member?.phone ?? '');
     String department = member?.department ?? _department ?? _departments.first;
     String temporaryPassword = '';
-    final result = await showDialog<bool>(context: context, builder: (ctx) => StatefulBuilder(builder: (ctx, setDialog) => AlertDialog(
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final route = DialogRoute<bool>(context: context, themes: InheritedTheme.capture(from: context, to: navigator.context), builder: (ctx) => StatefulBuilder(builder: (ctx, setDialog) => AlertDialog(
       title: Text(member == null ? 'Add Staff' : 'Edit Staff'),
       content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
-        TextField(controller: name, decoration: const InputDecoration(labelText: 'Staff Name')),
-        TextField(controller: id, decoration: const InputDecoration(labelText: 'Staff ID')),
+        TextField(controller: name, onChanged: (_) => setDialog(() {}), decoration: const InputDecoration(labelText: 'Staff Name')),
+        TextField(controller: id, onChanged: (_) => setDialog(() {}), decoration: const InputDecoration(labelText: 'Staff ID')),
         TextField(controller: email, keyboardType: TextInputType.emailAddress, decoration: const InputDecoration(labelText: 'Email')),
         TextField(controller: phone, keyboardType: TextInputType.phone, decoration: const InputDecoration(labelText: 'Phone Number')),
         const SizedBox(height: 12),
         DropdownButtonFormField<String>(value: department, decoration: const InputDecoration(labelText: 'Department'), items: _departments.map((d) => DropdownMenuItem(value: d, child: Text(d))).toList(), onChanged: (v) { if (v != null) setDialog(() => department = v); }),
         if (member != null) ...[
           const Divider(height: 28),
-          OutlinedButton.icon(onPressed: () => setDialog(() => temporaryPassword = _generateTemporaryPassword()), icon: const Icon(Icons.key), label: const Text('Generate Temporary Password')),
+          OutlinedButton.icon(onPressed: () async { try { final issued=await _issueTemporary('staff', member.staffId); if(ctx.mounted) setDialog(()=>temporaryPassword=issued['temporaryPassword'].toString()); } catch(e) { _message('Temporary password not issued: $e'); } }, icon: const Icon(Icons.key), label: const Text('Generate Temporary Password')),
           if (temporaryPassword.isNotEmpty) SelectableText(temporaryPassword, style: const TextStyle(color: adminBlue, fontWeight: FontWeight.bold)),
-          const Text('Preview only: staff login reset requires backend authentication.', style: TextStyle(fontSize: 11, color: Colors.blueGrey)),
+          const Text('Temporary password is valid for five minutes and can be used once.', style: TextStyle(fontSize: 11, color: Colors.blueGrey)),
         ],
       ])),
       actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
         FilledButton(onPressed: name.text.trim().isNotEmpty && id.text.trim().isNotEmpty ? () => Navigator.pop(ctx, true) : null, child: const Text('Save Staff'))],
     )));
-    if (result == true && mounted) {
-      final newId = id.text.trim();
-      final duplicate = _staff.any((s) => s.staffId.toLowerCase() == newId.toLowerCase() && s.staffId != member?.staffId);
-      if (duplicate) { _message('This Staff ID already exists.'); }
-      else {
-        final updated = AdminStaff(name: name.text.trim(), staffId: newId, email: email.text.trim(), phone: phone.text.trim(), department: department);
-        setState(() {
-          if (member == null) { _staff.add(updated); }
-          else { final i = _staff.indexWhere((s) => s.staffId == member.staffId); if (i >= 0) _staff[i] = updated; if (_hods[member.department] == member.name || _hods[member.department] == member.staffId) _hods[member.department] = newId; }
-          _selectedStaff.clear(); if (temporaryPassword.isNotEmpty) _staffTemporaryPasswords[newId] = temporaryPassword;
-        });
-        _addEvent(member == null ? 'Staff added' : 'Staff updated', '${updated.name} · $newId · $department'); _message(member == null ? 'Staff added.' : 'Staff details updated.');
+    final result = await navigator.push(route);
+    await route.completed;
+    if(result==true && mounted){
+      final newId=id.text.trim().toLowerCase();
+      final newEmail=email.text.trim().toLowerCase();
+      final duplicate=_staff.any((s)=>s.staffId.toLowerCase()==newId && s.staffId!=member?.staffId);
+      if(duplicate){_message('This Staff ID already exists.');}
+      else{
+        final existing=member==null?null:_staffRows[member.staffId];
+        if(member!=null && existing==null){_message('Staff record no longer exists.');}
+        else{
+          final identityChanged=existing!=null &&
+            (newId!=_val(existing,'employee_id').trim().toLowerCase() || newEmail!=_val(existing,'email').trim().toLowerCase());
+          final approved=!identityChanged || await _confirmPassword('change staff login details',
+            warning:'This changes the staff login ID or email. If the staff member still uses their original initial password, the new ID becomes their initial password. Their personal password stays the same if already changed. They must sign in again. No changes will be saved if you cancel.',
+            failureMessage:'Incorrect password. No staff changes were saved.');
+          if(approved && mounted){
+            var initialPasswordUpdated=false;
+            await _saveDirectory(()async{
+              String canonicalId=newId,canonicalEmail=newEmail;
+              var identitySaved=false,requiresRecovery=false;
+              try{
+                if(identityChanged){
+                  final identity=await EduTrackApi.instance.request('admin.staff.identity.update',payload:{
+                    'id':existing[r'$id'],'employeeId':newId,'email':newEmail,'confirmPassword':_password,
+                  });
+                  identitySaved=identity['changed']==true;
+                  initialPasswordUpdated=identity['initialPasswordUpdated']==true;
+                  requiresRecovery=identity['requiresRecovery']==true;
+                  if(requiresRecovery)throw Exception('Staff identity update requires recovery.');
+                  final updated=identity['staff'];
+                  if(updated is! Map || updated['employee_id']==null || updated['email']==null){
+                    throw Exception('Identity update response did not include staff details.');
+                  }
+                  canonicalId=updated['employee_id'].toString();
+                  canonicalEmail=updated['email'].toString();
+                }
+                await EduTrackApi.instance.request('admin.staff.save',payload:{
+                  if(existing!=null)'id':existing[r'$id'],
+                  'fullName':name.text.trim(),'employeeId':canonicalId,'email':canonicalEmail,'phone':phone.text.trim(),
+                  'departmentId':_departmentId(department),
+                  if(existing!=null)'designation':existing['designation'],
+                  if(existing!=null)'accountStatus':existing['account_status'],
+                });
+              }catch(e){
+                if(identityChanged){
+                  await _loadDirectory();
+                  if(mounted && _department!=null){await _loadBatches(_department!);if(_batch!=null){await _loadClasses(_department!,_batch!);await _loadRoster(_department!,_batch!);}}
+                  if(requiresRecovery)throw Exception('Staff login details require account recovery. Remaining profile edits were not saved. Check the refreshed account before retrying.');
+                  if(identitySaved)throw Exception('Staff login ID or email was updated, but the remaining staff details were not saved. '+(initialPasswordUpdated?'The new Staff ID is the initial password. ':'')+'Reopen the current record to retry.');
+                  throw Exception('Could not confirm the complete staff identity update. Staff records refreshed; check the current login details before retrying.');
+                }
+                rethrow;
+              }
+            },member==null?'Staff added.':identityChanged?'Staff login and profile updated. The staff member must sign in again.':'Staff details updated.',successMessage:()=>initialPasswordUpdated?'Staff login and profile updated. The new Staff ID is the initial password; sign in and change it.':member==null?'Staff added.':identityChanged?'Staff login and profile updated. The existing password is unchanged; the staff member must sign in again.':'Staff details updated.');
+          }
+        }
       }
     }
     name.dispose(); id.dispose(); email.dispose(); phone.dispose();
   }
-  Future<void> _deleteStaffMember(AdminStaff member) async {
-    if (!await _confirmPassword('delete ${member.name}') || !mounted) return;
-    setState(() { _staff.removeWhere((s) => s.staffId == member.staffId); _selectedStaff.remove(member.staffId); _staffTemporaryPasswords.remove(member.staffId); if (_hods[member.department] == member.name || _hods[member.department] == member.staffId) _hods[member.department] = ''; });
-    _addEvent('Staff deleted', '${member.name} · ${member.staffId}'); _message('Staff member deleted.');
-  }
-  Future<void> _deleteSelectedStaff() async {
-    if (_selectedStaff.isEmpty || !await _confirmPassword('delete selected staff') || !mounted) return;
-    final count = _selectedStaff.length;
-    setState(() { for (final m in _staff.where((s) => _selectedStaff.contains(s.staffId)).toList()) { if (_hods[m.department] == m.name || _hods[m.department] == m.staffId) _hods[m.department] = ''; _staffTemporaryPasswords.remove(m.staffId); } _staff.removeWhere((s) => _selectedStaff.contains(s.staffId)); _selectedStaff.clear(); });
-    _addEvent('Staff deleted', '$count staff records removed'); _message('$count staff members deleted.');
-  }
+  Future<void> _deleteStaffMember(AdminStaff member) => _removeAccounts('staff',[member.staffId]);
+  Future<void> _deleteSelectedStaff() => _removeAccounts('staff',_selectedStaff.toList());
 
   // HOD
   Future<void> _editHod(String department) async {
@@ -448,24 +1043,65 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
       actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')), FilledButton(onPressed: () { if (c.text.trim().isNotEmpty) Navigator.pop(ctx, c.text.trim()); }, child: const Text('Save'))],
     ));
     c.dispose();
-    if (value != null && mounted) { setState(() { _hods[department] = value; _selectedHods.clear(); }); _addEvent('HOD assignment updated', '$department: $value'); _message('HOD assignment updated.'); }
+    if (value != null && mounted) {
+      final matches = _staff.where((m) => m.department == department && (m.name.toLowerCase() == value.toLowerCase() || m.staffId.toLowerCase() == value.toLowerCase())).toList();
+      if (matches.length != 1) { _message('Enter the unique Staff ID of a registered member in this department.'); return; }
+      await _saveDirectory(() async {
+        final row = _staffRows[matches.single.staffId];
+        if (row == null) throw Exception('Staff member not found.');
+        await EduTrackApi.instance.request('admin.departments.assignHod', payload: {'departmentId': _departmentId(department), 'staffId': row[r'$id']});
+      }, 'HOD assignment updated.');
+    }
   }
   Future<void> _removeHod(String department) async {
-    final current = _hods[department] ?? '';
-    if (current.isEmpty) { _message('No HOD is assigned.'); return; }
-    if (!await _confirmPassword('remove the HOD from $department') || !mounted) return;
-    setState(() { _hods[department] = ''; _selectedHods.remove(department); });
-    _addEvent('HOD removed', '$department · $current'); _message('HOD assignment removed.');
+    if((_hods[department]??'').isEmpty || !await _confirmPassword('remove the HOD') || !mounted)return;
+    try {await EduTrackApi.instance.request('admin.departments.assignHod',payload:{'departmentId':_departmentId(department),'staffId':null});await _loadDirectory();_message('HOD removed.');}
+    catch(e){_message('HOD not removed: $e');}
   }
   Future<void> _deleteSelectedHods() async {
-    if (_selectedHods.isEmpty || !await _confirmPassword('remove selected HOD assignments') || !mounted) return;
-    final count = _selectedHods.length;
-    setState(() { for (final d in _selectedHods) { _hods[d] = ''; } _selectedHods.clear(); });
-    _addEvent('HOD assignments removed', '$count assignments removed'); _message('$count HOD assignments removed.');
+    if(_selectedHods.isEmpty || !await _confirmPassword('remove selected HOD assignments') || !mounted)return;
+    try {for(final d in _selectedHods.toList()){await EduTrackApi.instance.request('admin.departments.assignHod',payload:{'departmentId':_departmentId(d),'staffId':null});}await _loadDirectory();_message('Selected HOD assignments removed.');}
+    catch(e){_message('HOD removal not completed: $e');}
+  }
+
+  List<Map<String,dynamic>> _mappedRows(dynamic data) => data is List ? data.map((r)=>Map<String,dynamic>.from(r as Map)).toList() : [];
+  Future<void> _loadAdminNotices() async {
+    try {
+      final result=await EduTrackApi.instance.request('admin.notices.list');
+      if(!mounted)return;
+      setState(() {
+        _notices.clear();
+        for(final row in _mappedRows(result['notices'])){
+          final files=_mappedRows(row['attachments']);
+          _notices.add(_AdminNotice(_val(row,r'$id'),_val(row,'title'),files.isEmpty?'No attachment':files.map((f)=>_val(f,'file_name')).join(', '),_val(row,r'$createdAt')));
+        }
+        _selectedNotices.clear();
+      });
+    }catch(e){_message('Could not load notices: $e');}
+  }
+  bool _activityLoading = false, _activityDismissing = false;
+  String? _activityError;
+  Future<void> _loadSecurityEvents() async {
+    if(_activityLoading || !mounted)return;
+    setState((){_activityLoading=true;_activityError=null;_events.clear();_selectedEvents.clear();});
+    try{
+      final result=await EduTrackApi.instance.request('admin.activity.list',payload:{'limit':100});
+      if(!mounted)return;
+      setState((){
+        _events.clear();
+        for(final row in _mappedRows(result['logs'])){
+          final id=_val(row,r'$id');
+          if(id.isNotEmpty)_events.add(_AdminEvent(id,_val(row,'action'),_val(row,'entity_type'),_val(row,r'$createdAt')));
+        }
+        _selectedEvents.clear();
+      });
+    }catch(e){if(mounted)setState(()=>_activityError='Could not load recent activities: $e');}
+    finally{if(mounted)setState(()=>_activityLoading=false);}
   }
 
   // Notices and notifications
   Future<void> _addNotice() async {
+    if(_publishingNotice)return;
     final title = TextEditingController(); PlatformFile? picked;
     final created = await showDialog<bool>(context: context, builder: (ctx) => StatefulBuilder(builder: (ctx, setDialog) => AlertDialog(
       title: const Text('Publish Notice'), content: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -475,17 +1111,39 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
       ]),
       actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')), FilledButton(onPressed: title.text.trim().isEmpty && picked == null ? null : () => Navigator.pop(ctx, true), child: const Text('Publish'))],
     )));
-    if (created == true && mounted) { final t = title.text.trim().isEmpty ? picked!.name : title.text.trim(); setState(() => _notices.insert(0, _AdminNotice(_id(), t, picked?.name ?? 'No attachment', _stamp()))); _addEvent('Notice published', t); _message('Notice published.'); }
+    if(created==true && mounted) {
+      final t=title.text.trim().isEmpty?picked!.name:title.text.trim();
+      try {
+        final api=EduTrackApi.instance;
+        setState((){_publishingNotice=true;_noticeLabel='Preparing files';_noticeProgress=null;});
+        final files=await api.prepareAttachments(picked==null?<PlatformFile>[]:[picked!],entityType:'notice');
+        if(mounted)setState(()=>_noticeLabel='Publishing');
+        final response=await api.request('admin.notices.save',payload:{'title':t,'content':t,'audience':'all','isPublished':true});
+        final id=Map<String,dynamic>.from(response['notice'] as Map)[r'$id'].toString();
+        final errors=await api.uploadAttachments('notice',id,files,onProgress:(label,progress){if(mounted)setState((){_noticeLabel=label;_noticeProgress=progress;});});
+        await _loadAdminNotices();
+        _message(errors.isEmpty?'Notice published.':'Notice saved; attachment failed: ${errors.join('; ')}');
+      }catch(e){_message('Notice not completed: $e');}
+      finally{if(mounted)setState(()=>_publishingNotice=false);}
+    }
     title.dispose();
   }
   Future<void> _deleteSelectedNotices() async {
-    if (_selectedNotices.isEmpty || !await _confirmPassword('delete selected notices') || !mounted) return;
-    setState(() { _notices.removeWhere((n) => _selectedNotices.contains(n.id)); _selectedNotices.clear(); });
-    _addEvent('Notices deleted', 'Selected notices removed'); _message('Selected notices deleted.');
+    if(_selectedNotices.isEmpty||!await _confirmPassword('delete selected notices')||!mounted)return;
+    try {await EduTrackApi.instance.request('admin.notices.delete',payload:{'ids':_selectedNotices.toList()});await _loadAdminNotices();_message('Selected notices deleted.');}
+    catch(e){_message('Notices not deleted: $e');}
   }
   Future<void> _deleteSelectedEvents() async {
-    if (_selectedEvents.isEmpty || !await _confirmPassword('delete selected notifications') || !mounted) return;
-    setState(() { _events.removeWhere((e) => _selectedEvents.contains(e.id)); _selectedEvents.clear(); }); _message('Selected notifications deleted.');
+    if(_activityDismissing || _activityLoading || _selectedEvents.isEmpty)return;
+    final ids=_selectedEvents.toList();
+    if(!await _confirmPassword('delete selected notifications') || !mounted)return;
+    setState(()=>_activityDismissing=true);
+    try{
+      final result=await EduTrackApi.instance.request('admin.activity.dismiss',payload:{'ids':ids,'confirmPassword':_password});
+      await _loadSecurityEvents();
+      _message(result['dismissedCount'].toString()+' notifications dismissed. Security audit logs retained.');
+    }catch(e){_message('Notifications not deleted: $e');}
+    finally{if(mounted)setState(()=>_activityDismissing=false);}
   }
 
   // Settings
@@ -495,15 +1153,18 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
       title: const Text('Change Admin Password'), content: Column(mainAxisSize: MainAxisSize.min, children: [
         TextField(controller: old, obscureText: true, decoration: const InputDecoration(labelText: 'Current password')),
         const SizedBox(height: 10), TextField(controller: next, obscureText: true, decoration: const InputDecoration(labelText: 'New password')),
-        const SizedBox(height: 8), const Text('The new password must contain exactly 16 characters.', style: TextStyle(fontSize: 12, color: Colors.blueGrey)),
+        const SizedBox(height: 8), const Text('The new password needs at least 8 characters, uppercase, lowercase, a number and a symbol.', style: TextStyle(fontSize: 12, color: Colors.blueGrey)),
       ]),
-      actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')), FilledButton(onPressed: () { if (old.text == _password && next.text.length == 16) Navigator.pop(ctx, true); }, child: const Text('Update'))],
+      actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')), FilledButton(onPressed: () { if (old.text.isNotEmpty && next.text.length >= 8) Navigator.pop(ctx, true); }, child: const Text('Update'))],
     ));
-    if (result == true && mounted) { setState(() => _password = next.text); _addEvent('Admin password changed', 'Password changed for Admin ID: ${widget.adminId}'); _message('Password updated for this session.'); }
-    else if (result == false && mounted) { _message(old.text != _password ? 'Current password is incorrect.' : 'New password must contain exactly 16 characters.'); }
+    if(result==true&&mounted) { try {
+      await EduTrackApi.instance.changePassword(next.text,currentPassword:old.text);
+      if(mounted)setState(()=>_password=next.text);
+      _message('Admin password updated.');
+    } catch(e){_message('Password not changed: $e');} }
     old.dispose(); next.dispose();
   }
-  void _logout() { _addEvent('Admin session logout', 'Admin ID: ${widget.adminId}'); widget.onLogout(); }
+  void _logout() { widget.onLogout(); }
 
   // Reusable UI
   Widget _heading(String title, String subtitle) => Padding(padding: const EdgeInsets.only(bottom: 18), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -520,7 +1181,7 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
   }
   Widget _adminHomeCard({required String title, required String description, required IconData icon, required VoidCallback onTap}) => Card(color: Colors.white, elevation: 0, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18), side: BorderSide(color: Colors.grey.shade200)), clipBehavior: Clip.antiAlias, child: InkWell(onTap: onTap, child: Padding(padding: const EdgeInsets.all(14), child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.center, children: [
     Container(padding: const EdgeInsets.all(12), decoration: BoxDecoration(color: const Color(0xFFEEF1FF), borderRadius: BorderRadius.circular(14)), child: Icon(icon, color: adminBlue, size: 28)), const SizedBox(height: 16),
-    Text(title, style: const TextStyle(color: adminText, fontSize: 17, fontWeight: FontWeight.bold)), const SizedBox(height: 6), Text(description, style: TextStyle(color: Colors.blueGrey.shade600, fontSize: 11), maxLines: 3, overflow: TextOverflow.ellipsis),
+    Text(title, style: const TextStyle(color: adminText, fontSize: 17, fontWeight: FontWeight.bold)), const SizedBox(height: 6), Flexible(child: LayoutBuilder(builder: (context,constraints)=>FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: ConstrainedBox(constraints: BoxConstraints(maxWidth:constraints.maxWidth), child: Text(description, style: TextStyle(color: Colors.blueGrey.shade600, fontSize: 11), maxLines: 3, overflow: TextOverflow.ellipsis))))),
   ]))));
 
   Widget _home() => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -529,12 +1190,14 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
       _adminHomeCard(title: 'Departments', description: 'Manage departments, students, staff and HODs', icon: Icons.apartment, onTap: () => _go('Departments')),
       _adminHomeCard(title: 'Upload Student Data', description: 'Import student records from an Excel sheet', icon: Icons.table_view, onTap: _importStudents),
       _adminHomeCard(title: 'Notices', description: 'Publish and manage college notices', icon: Icons.campaign, onTap: () => _go('Notices')),
+      _adminHomeCard(title: 'Notifications', description: 'View recent activities', icon: Icons.notifications_outlined, onTap: () => _go('Notifications')),
+      _adminHomeCard(title:'Complaint Box',description:'View and moderate campus complaints',icon:Icons.feedback_outlined,onTap:()=>Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>const ComplaintBoxScreen(role:'admin')))),
     ]),
   ]);
 
   Widget _departmentsPage() {
     if (_department != null) {
-      if (_section == 'Students') return _batch == null ? _batchListPage() : _studentListPage();
+      if (_section == 'Classes' && _batch!=null) return _classId==null?_classListPage():_studentListPage();
       if (_section == 'Staff') return _staffPage();
       if (_section == 'HOD') return _hodPage();
       return _departmentPage();
@@ -542,42 +1205,125 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       _heading('Departments', 'Choose a department to manage its records.'),
       GridView.builder(shrinkWrap: true, physics: const NeverScrollableScrollPhysics(), itemCount: _departments.length + 1,
-        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 2, crossAxisSpacing: 12, mainAxisSpacing: 12, childAspectRatio: 0.80),
+        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 2, crossAxisSpacing: 12, mainAxisSpacing: 12, mainAxisExtent: 205),
         itemBuilder: (ctx, index) {
           if (index == _departments.length) return InkWell(onTap: _addDepartment, borderRadius: BorderRadius.circular(16), child: Container(decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(16), border: Border.all(color: adminBlue, width: 1.4)), child: const Column(mainAxisAlignment: MainAxisAlignment.center, children: [Icon(Icons.add_circle_outline, size: 36, color: adminBlue), SizedBox(height: 10), Text('Add Department', style: TextStyle(color: adminBlue, fontWeight: FontWeight.bold))])));
           final d = _departments[index]; final sc = _students.where((s) => s.department == d).length; final stc = _staff.where((s) => s.department == d).length;
-          return InkWell(onTap: () => setState(() { _department = d; _section = null; _batch = null; }), borderRadius: BorderRadius.circular(16), child: Container(decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(16), border: Border.all(color: const Color(0xFFE8ECF5))), child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [const Icon(Icons.apartment, size: 38, color: adminBlue), const SizedBox(height: 12), Text(d, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.bold, color: adminText)), const SizedBox(height: 5), Text('$sc students · $stc staff', style: const TextStyle(color: Colors.blueGrey, fontSize: 11))])));
+          return Container(
+            decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(16), border: Border.all(color: const Color(0xFFE8ECF5))),
+            child: Column(children: [
+              Expanded(child: InkWell(
+                onTap: () { setState(() { _department = d; _section = null; _batch = null; }); _loadBatches(d); },
+                borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+                child: Padding(padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8), child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    const Icon(Icons.apartment, size: 36, color: adminBlue),
+                    const SizedBox(height: 8),
+                    Text(d, textAlign: TextAlign.center, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.bold, color: adminText)),
+                    const SizedBox(height: 5),
+                    Text('$sc students · $stc staff', textAlign: TextAlign.center, style: const TextStyle(color: Colors.blueGrey, fontSize: 11)),
+                  ],
+                )),
+              )),
+              const Divider(height: 1, indent: 8, endIndent: 8),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 3),
+                child: Row(children: [
+                  Expanded(child: TextButton(key: ValueKey('department-edit-$d'), style: TextButton.styleFrom(foregroundColor: adminBlue, padding: EdgeInsets.zero, minimumSize: const Size(0, 44)), onPressed: () => _editDepartment(d), child: const Text('Edit'))),
+                  Expanded(child: TextButton(key: ValueKey('department-delete-$d'), style: TextButton.styleFrom(foregroundColor: Colors.red.shade700, padding: EdgeInsets.zero, minimumSize: const Size(0, 44)), onPressed: () => _removeDepartment(d), child: const Text('Delete'))),
+                ]),
+              ),
+            ]),
+          );
         }),
     ]);
   }
 
   Widget _departmentPage() {
-    final d = _department!; final sc = _students.where((s) => s.department == d).length; final stc = _staff.where((s) => s.department == d).length;
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      _heading('$d Department', 'Manage students, staff and department leadership.'),
-      _menuTile('Students', '$sc student records · ${(_batches[d] ?? []).length} admission batches', Icons.people, () => setState(() { _section = 'Students'; _batch = null; })),
-      _menuTile('Staff', '$stc staff records', Icons.school, () => setState(() => _section = 'Staff')),
-      _menuTile('HOD', (_hods[d] ?? '').isEmpty ? 'No HOD assigned' : _hods[d]!, Icons.manage_accounts, () => setState(() => _section = 'HOD')),
-      const SizedBox(height: 8),
-      const Text('Department staff are managed here and are also listed under the Staff section above.', style: TextStyle(fontSize: 12, color: Colors.blueGrey)),
+    final d = _department!;
+    final stc = _staff.where((s) => s.department == d).length;
+    return Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      _heading('$d Department','Manage admission batches, staff and department leadership.'),
+      _batchListPage(),
+      const SizedBox(height:16),
+      _menuTile('Staff','$stc staff records',Icons.school,()=>setState(()=>_section='Staff')),
+      _menuTile('HOD',(_hods[d]??'').isEmpty?'No HOD assigned':_hods[d]!,Icons.manage_accounts,()=>setState(()=>_section='HOD')),
     ]);
   }
 
   Widget _batchListPage() {
-    final d = _department!; final batches = _batches[d] ?? [];
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      _heading('$d Students', 'Create an admission batch or select an existing batch.'),
-      SizedBox(width: double.infinity, child: FilledButton.icon(onPressed: _addBatch, icon: const Icon(Icons.add), label: const Text('Add New Batch'))),
-      const SizedBox(height: 16),
-      if (batches.isEmpty) const Card(color: Colors.white, child: Padding(padding: EdgeInsets.all(22), child: Center(child: Text('No admission batches available.')))),
-      ...batches.map((b) { final count = _students.where((s) => s.department == d && s.batch == b).length; return _menuTile(b, '$count students', Icons.calendar_month, () => setState(() { _batch = b; _selectedStudents.clear(); })); }),
+    final d=_department!;final batches=_batchRows[d]??[];
+    return Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      const Text('Admission Batches',style:TextStyle(fontWeight:FontWeight.bold,fontSize:17)),
+      const SizedBox(height:8),
+      SizedBox(width:double.infinity,child:FilledButton.icon(onPressed:_loadingBatches?null:_addBatch,icon:const Icon(Icons.add),label:const Text('Add New Batch'))),
+      const SizedBox(height:16),
+      if(_loadingBatches)const Center(child:CircularProgressIndicator())
+      else if(_batchError!=null)...[Text(_batchError!),TextButton(onPressed:()=>_loadBatches(d),child:const Text('Retry'))]
+      else if(batches.isEmpty)const Card(color:Colors.white,child:Padding(padding:EdgeInsets.all(22),child:Center(child:Text('No admission batches available.'))))
+      else ...batches.map((row){
+        final b=_batchLabel(row['admissionBatch']);
+        return Card(color:Colors.white,elevation:0,margin:const EdgeInsets.only(bottom:10),
+          child:ListTile(leading:const Icon(Icons.calendar_month,color:adminBlue),
+            title:Text(row['legacy']==true?b:_val(row,'label'),style:const TextStyle(fontWeight:FontWeight.bold)),
+            subtitle:Text(row['studentCount'].toString()+' students'+(row['legacy']==true?' • Unregistered cohort':'')),
+            onTap:()=>_openBatch(d,b),
+            trailing:Row(mainAxisSize:MainAxisSize.min,children:[
+              TextButton(onPressed:()=>_openBatch(d,b),child:const Text('Classes')),
+              PopupMenuButton<String>(tooltip:'Batch options',onSelected:(value){
+                if(value=='edit')_chooseBatch(d,row:row);
+                if(value=='delete')_removeBatch(d,row);
+              },itemBuilder:(ctx)=>[
+                PopupMenuItem(value:'edit',child:Text(row['id']==null?'Edit Batch':'Edit')),
+                PopupMenuItem(value:'delete',child:Text(row['id']==null?'Delete Batch':'Delete')),
+              ]),
+            ])));
+      }),
+    ]);
+  }
+
+  Widget _classListPage(){
+    final d=_department!,b=_batch!;
+    final batch=_batchRow(d,b);
+    final batchId=batch?['id'];
+    final classes=(_classRows[batchId]??[]).where((row)=>row['isActive']!=false).toList();
+    return Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      _heading('Classes',d+' • '+(batch?['label']?.toString()??b)),
+      ...[
+        SizedBox(width:double.infinity,child:FilledButton.icon(onPressed:_savingClass?null:()=>_editClass(),icon:const Icon(Icons.add),label:const Text('Add Class'))),
+        const SizedBox(height:12),
+        if(_loadingClasses)const Center(child:CircularProgressIndicator())
+        else if(_classError!=null)...[Text(_classError!),TextButton(onPressed:()=>_loadClasses(d,b),child:const Text('Retry'))]
+        else if(classes.isEmpty)const Card(color:Colors.white,child:Padding(padding:EdgeInsets.all(22),child:Text('No classes in this batch.')))
+        else ...classes.map((row)=>Card(color:Colors.white,elevation:0,margin:const EdgeInsets.only(bottom:10),
+          child:ListTile(leading:const Icon(Icons.school_outlined,color:adminBlue),title:Text(_val(row,'className'),style:const TextStyle(fontWeight:FontWeight.bold)),
+            subtitle:Text(row['studentCount'].toString()+' students'+(row['legacy']==true?' • Existing class':'')),
+            onTap:()=>_openClass(row),trailing:PopupMenuButton<String>(tooltip:'Class options',
+              onSelected:(value){
+                if(value=='edit')_editClass(row:row);
+                if(value=='remove')_removeClass(row);
+              },
+              itemBuilder:(ctx)=>const [
+                PopupMenuItem(value:'edit',child:Text('Edit')),
+                PopupMenuItem(value:'remove',child:Text('Remove')),
+              ],
+            )))),
+      ],
     ]);
   }
 
   Widget _studentListPage() {
-    final d = _department!, b = _batch!; final students = _students.where((s) => s.department == d && s.batch == b).toList();
+    final d = _department!, b = _batch!;
+    final row = _batchRow(d,b);
+    final students = _students.where((s)=>s.department==d && s.batch==b &&
+      (_rosterIds?.contains(_val(_studentRows[s.roll]??{},r'$id'))??false)).toList();
+    if(_loadingRoster)return const Center(child:CircularProgressIndicator());
+    if(_rosterError!=null)return Column(children:[Text(_rosterError!),TextButton(onPressed:()=>_loadRoster(d,b),child:const Text('Retry'))]);
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      _heading('$d · $b', '${students.length} student records'),
+      _heading(_selectedClassRow()?['className']?.toString()??'Class',students.length.toString()+' student records'),
+      if(row?['id']!=null && (row?['unassignedCount'] as num? ?? 0)>0)
+        SizedBox(width:double.infinity,child:OutlinedButton.icon(onPressed:()=>_linkStudents(row!),icon:const Icon(Icons.link),label:const Text('Link Unassigned Students'))),
       SizedBox(width: double.infinity, child: FilledButton.icon(onPressed: () => _editStudent(), icon: const Icon(Icons.person_add_alt_1), label: const Text('Add Student'))),
       SizedBox(width: double.infinity, child: OutlinedButton.icon(onPressed: _importStudents, icon: const Icon(Icons.upload_file), label: const Text('Import Students from Excel'))),
       _selectionActions(selectedCount: _selectedStudents.where((id) => students.any((s) => s.roll == id)).length, totalCount: students.length,
@@ -598,7 +1344,7 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
           ]),
         ])),
       ])))),
-      const Padding(padding: EdgeInsets.only(top: 4), child: Text('Temporary passwords shown here are a frontend preview until backend login validation and expiry are implemented.', style: TextStyle(fontSize: 11, color: Colors.blueGrey))),
+      const Padding(padding: EdgeInsets.only(top: 4), child: Text('Temporary passwords are single-use and expire after five minutes.', style: TextStyle(fontSize: 11, color: Colors.blueGrey))),
     ]);
   }
 
@@ -640,7 +1386,8 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
 
   Widget _noticesPage() => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
     _heading('College Notices', 'Publish notices and manage their attachments.'),
-    SizedBox(width: double.infinity, child: OutlinedButton.icon(onPressed: _addNotice, icon: const Icon(Icons.upload_file), label: const Text('Upload Notice / Media'))),
+    SizedBox(width: double.infinity, child: OutlinedButton.icon(onPressed: _publishingNotice?null:_addNotice, icon: const Icon(Icons.upload_file), label: const Text('Upload Notice / Media'))),
+    if(_publishingNotice)Padding(padding:const EdgeInsets.symmetric(vertical:12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(_noticeLabel),const SizedBox(height:8),LinearProgressIndicator(value:_noticeProgress,semanticsLabel:'Notice upload progress'),if(_noticeProgress!=null)Text('${(_noticeProgress!*100).floor()}%')])),
     _selectionActions(selectedCount: _selectedNotices.length, totalCount: _notices.length,
       onSelectAll: () => setState(() { if (_selectedNotices.length == _notices.length && _notices.isNotEmpty) { _selectedNotices.clear(); } else { _selectedNotices.addAll(_notices.map((n) => n.id)); } }),
       onCancel: () => setState(() => _selectedNotices.clear()), onDelete: _deleteSelectedNotices),
@@ -649,13 +1396,17 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
   ]);
 
   Widget _notificationsPage() => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-    _heading('Admin Notifications', 'Security events and account activity.'),
+    _heading('Recent Activities', 'Security events and account activity.'),
+    if(_activityLoading)const Center(child:CircularProgressIndicator())
+    else if(_activityError!=null)...[Text(_activityError!),TextButton(onPressed:_loadSecurityEvents,child:const Text('Retry'))]
+    else ...[
     _selectionActions(selectedCount: _selectedEvents.length, totalCount: _events.length,
       onSelectAll: () => setState(() { if (_selectedEvents.length == _events.length && _events.isNotEmpty) { _selectedEvents.clear(); } else { _selectedEvents.addAll(_events.map((e) => e.id)); } }),
       onCancel: () => setState(() => _selectedEvents.clear()), onDelete: _deleteSelectedEvents),
     if (_events.isEmpty) const Card(color: Colors.white, child: Padding(padding: EdgeInsets.all(24), child: Text('No notifications available.'))),
     ..._events.map((e) => Card(color: Colors.white, elevation: 0, child: CheckboxListTile(value: _selectedEvents.contains(e.id), onChanged: (v) => setState(() { if (v == true) { _selectedEvents.add(e.id); } else { _selectedEvents.remove(e.id); } }), title: Text(e.title, style: const TextStyle(fontWeight: FontWeight.w700)), subtitle: Text('${e.details}\n${e.createdAt}'), secondary: const Icon(Icons.security, color: adminBlue), isThreeLine: true))),
-    const Padding(padding: EdgeInsets.only(top: 8), child: Text('Deleting notifications requires the current Admin password.', style: TextStyle(color: Colors.blueGrey, fontSize: 12))),
+    const Padding(padding: EdgeInsets.only(top:8),child:Text('Deleting notifications requires the current Admin password and retains the security audit log.',style:TextStyle(color:Colors.blueGrey,fontSize:12))),
+    ],
   ]);
 
   Widget _settingsPage() => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -675,7 +1426,19 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final title = _batch != null ? '$_department · $_batch' : _section != null ? '$_department · $_section' : _department != null ? _department! : _page;
+    String title = _department ?? _page;
+    if (_department != null && _section != null) {
+      title = _department! + ' - ' + _section!;
+    }
+    if (_department != null && _batch != null) {
+      final batchRow = _batchRow(_department!, _batch!);
+      final batchLabel = batchRow == null ? _batch! : (batchRow['label']?.toString() ?? _batch!);
+      title = _department! + ' - ' + batchLabel;
+    }
+    if (_classId != null) {
+      final classRow = _selectedClassRow();
+      title = classRow == null ? 'Students' : (classRow['className']?.toString() ?? 'Students');
+    }
     return PopScope<Object?>(
       canPop: false,
       onPopInvokedWithResult: (didPop, result) {

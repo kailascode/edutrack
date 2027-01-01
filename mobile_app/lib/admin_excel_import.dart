@@ -1,6 +1,4 @@
 
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:excel/excel.dart';
@@ -84,6 +82,10 @@ Future<ExcelImportResult?> importStudentsFromExcel({
   required BuildContext context,
   required List<String> departments,
   required Set<String> existingRolls,
+  Map<String, String> departmentAliases = const {},
+  String? expectedDepartment,
+  int? expectedAdmissionYear,
+  String? targetClassLabel,
 }) async {
   try {
     // Select an Excel file.
@@ -99,16 +101,8 @@ Future<ExcelImportResult?> importStudentsFromExcel({
 
     final picked = result.first;
 
-    // Read the selected file using its path.
-    if (picked.path == null) {
-      _showMessage(
-        context,
-        'Could not access the selected Excel file.',
-      );
-      return null;
-    }
-
-    final bytes = await File(picked.path!).readAsBytes();
+    // PlatformFile supports both Android and browser byte access.
+    final bytes = await picked.readAsBytes();
 
     if (bytes.isEmpty) {
       if (context.mounted) {
@@ -168,6 +162,7 @@ Future<ExcelImportResult?> importStudentsFromExcel({
     final rollCol = findColumn([
       'roll',
       'rollnumber',
+      'rollno',
       'studentid',
       'universityid',
       'admissionnumber',
@@ -176,11 +171,14 @@ Future<ExcelImportResult?> importStudentsFromExcel({
     final emailCol = findColumn([
       'email',
       'emailid',
+      'emailaddress',
+      'studentemail',
     ]);
 
     final phoneCol = findColumn([
       'phone',
       'phonenumber',
+      'contactnumber',
       'mobile',
       'mobilenumber',
     ]);
@@ -189,18 +187,23 @@ Future<ExcelImportResult?> importStudentsFromExcel({
       'parentphone',
       'parentmobile',
       'guardianphone',
+      'parentcontact',
     ]);
 
     final departmentCol = findColumn([
       'department',
       'dept',
       'departmentcode',
+      'departmentname',
+      'deptcode',
     ]);
 
     final batchCol = findColumn([
       'batch',
       'admissionbatch',
       'admissionyear',
+      'joiningyear',
+      'academicbatch',
       'year',
     ]);
 
@@ -270,7 +273,7 @@ Future<ExcelImportResult?> importStudentsFromExcel({
       );
 
       final department =
-          matching.isEmpty ? null : matching.first;
+          matching.isEmpty ? departmentAliases[departmentInput.trim().toLowerCase()] : matching.first;
 
       String status;
 
@@ -314,6 +317,13 @@ Future<ExcelImportResult?> importStudentsFromExcel({
 
     if (!context.mounted) return null;
 
+    if (expectedDepartment != null && expectedAdmissionYear != null &&
+        imported.any((s) => s.department != expectedDepartment ||
+          int.tryParse(s.batch.split('-').first.trim()) != expectedAdmissionYear)) {
+      _showMessage(context, 'Excel students must match the selected class department and admission year. No records imported.');
+      return null;
+    }
+
     // Show the import confirmation preview.
     final confirmed = await showDialog<bool>(
       context: context,
@@ -326,6 +336,7 @@ Future<ExcelImportResult?> importStudentsFromExcel({
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if(targetClassLabel!=null)Text('Class: '+targetClassLabel),
                 Text('Total records: $total'),
                 Text('Ready to import: ${imported.length}'),
                 Text('Duplicates skipped: $duplicates'),

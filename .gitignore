@@ -27,3 +27,16 @@
 *.log
 *.tmp
 *.bak
+# Local deployment artifacts, duplicate workspaces, and private setup helpers
+**/.vercel/
+**/*backup*
+/mobile_app copy/
+/backend/database/lyra-api-*/
+/backend/database/remote-source-*.zip
+/backend/database/bootstrap-admin.mjs
+/backend/database/store-admin-password.ps1
+/backend/database/show-admin-password.ps1
+/backend/functions/edutrack-*-release-*/
+/backend/functions/edutrack-*-package-*/
+**/*.apk
+**/*.aab

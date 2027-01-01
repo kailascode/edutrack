@@ -1,0 +1,14 @@
+{
+  "version": "edutrack-staff-archival-v1",
+  "databaseId": "edutrack_db",
+  "addColumns": [
+    {
+      "table": "staff",
+      "key": "archived_at",
+      "type": "datetime",
+      "required": false
+    }
+  ],
+  "preflight": "Verify staff.auth_user_id nullable, employee_id allows 29-char tombstone, email supports .invalid placeholder, phone nullable. Verify operation in synthetic fixture only; no existing rows modified by schema migration.",
+  "safety": "Stable staff row ID and department link retained for attendance, assignments, notices, submissions and materials. No academic records removed."
+}

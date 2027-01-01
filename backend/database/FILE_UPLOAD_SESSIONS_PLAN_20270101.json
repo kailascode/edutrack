@@ -1,0 +1,35 @@
+{
+  "reviewOnly": true,
+  "databaseId": "edutrack_db",
+  "tableId": "file_upload_sessions",
+  "name": "Private academic upload sessions",
+  "permissions": [],
+  "rowSecurity": true,
+  "bucketId": "assignment_files",
+  "bucketMaximumBytes": 50000000,
+  "columns": [
+    {"key":"owner_id","type":"varchar","size":36,"required":true},
+    {"key":"entity_type","type":"varchar","size":20,"required":true},
+    {"key":"entity_id","type":"varchar","size":36,"required":true},
+    {"key":"class_id","type":"varchar","size":36,"required":false},
+    {"key":"file_name","type":"varchar","size":255,"required":true},
+    {"key":"file_size","type":"integer","min":1,"max":50000000,"required":true},
+    {"key":"file_id","type":"varchar","size":36,"required":true},
+    {"key":"attachment_id","type":"varchar","size":36,"required":true},
+    {"key":"status","type":"varchar","size":16,"required":true},
+    {"key":"expires_at","type":"datetime","required":true},
+    {"key":"state_json","type":"text","required":true}
+  ],
+  "indexes": [
+    {"key":"owner_status","type":"key","columns":["owner_id","status"]},
+    {"key":"expiry","type":"key","columns":["expires_at","status"]},
+    {"key":"file_id_unique","type":"unique","columns":["file_id"]},
+    {"key":"attachment_id_unique","type":"unique","columns":["attachment_id"]}
+  ],
+  "notes": [
+    "All rows created solely by the function with empty private row permissions.",
+    "Session expires after 30 minutes; in-flight chunk lease 60 seconds; expired sessions pruned lazily on next upload.",
+    "Current-password authenticated admin cleanup action files.upload.cleanup can remove expired inactive partial files after verifying their original provenance and absence of any linked attachment/parent pointer. Bounded to 10 rows per call. Completed attachment files are never deleted by cleanup. Do not configure a schedule without separate authorization.",
+    "No new paid resource, public token, bucket permission change or data upload is required for this schema. Live transfer validation remains required before public deployment."
+  ]
+}

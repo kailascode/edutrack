@@ -1,6 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
+import 'dart:convert';
+import 'attendance_excel.dart';
+import 'edutrack_api.dart';
+import 'notification_actions.dart';
+import 'complaint_box.dart';
 
 const Color staffBlue = Color(0xFF3449A5);
 const Color staffBg = Color(0xFFF5F7FC);
@@ -30,96 +35,8 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
   int _navigationIndex = 0;
   late String _currentPassword;
 
-  final List<_StaffClass> _classes = [
-    _StaffClass(
-      name: 'C',
-      department: 'Computer Science',
-      batch: '2024 - 2028',
-      subjects: ['Data Structures', 'Database Management', 'Computer Networks'],
-      students: [
-        _Student(
-          'Akhil Raj',
-          'STC24CS001',
-          'akhil@example.com',
-          '9876543210',
-          '9876500001',
-        ),
-        _Student(
-          'Ananya S',
-          'STC24CS002',
-          'ananya@example.com',
-          '9876543211',
-          '9876500002',
-        ),
-        _Student(
-          'Arjun K',
-          'STC24CS003',
-          'arjun@example.com',
-          '9876543212',
-          '9876500003',
-        ),
-        _Student(
-          'Devika P',
-          'STC24CS004',
-          'devika@example.com',
-          '9876543213',
-          '9876500004',
-        ),
-      ],
-    ),
-    _StaffClass(
-      name: 'CA',
-      department: 'Computer Science',
-      batch: '2024 - 2028',
-      subjects: ['Artificial Intelligence', 'Machine Learning'],
-      students: [
-        _Student(
-          'Meera S',
-          'STC24CA001',
-          'meera@example.com',
-          '9876543220',
-          '9876500010',
-        ),
-        _Student(
-          'Nikhil R',
-          'STC24CA002',
-          'nikhil@example.com',
-          '9876543221',
-          '9876500011',
-        ),
-        _Student(
-          'Rahul M',
-          'STC24CA003',
-          'rahul@example.com',
-          '9876543222',
-          '9876500012',
-        ),
-      ],
-    ),
-    _StaffClass(
-      name: 'CCB',
-      department: 'Computer Science',
-      batch: '2024 - 2028',
-      subjects: ['Operating Systems', 'Software Engineering'],
-      students: [
-        _Student(
-          'Aparna V',
-          'STC24CCB001',
-          'aparna@example.com',
-          '9876543230',
-          '9876500020',
-        ),
-        _Student(
-          'Fathima N',
-          'STC24CCB002',
-          'fathima@example.com',
-          '9876543231',
-          '9876500021',
-        ),
-      ],
-    ),
-  ];
-
+  final List<_StaffClass> _classes = [];
+  bool _loadingStaff = false;
   final List<_Assignment> _assignments = [];
   final List<_Notice> _notices = [];
   final List<_Material> _materials = [];
@@ -130,9 +47,46 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
   void initState() {
     super.initState();
     _currentPassword = widget.initialPassword;
-    _notifications.add(
-      _StaffNotification('Welcome to EduTrack Staff Workspace', DateTime.now()),
-    );
+    _loadStaffData();
+  }
+
+  Future<void> _loadStaffData() async {
+    if (_loadingStaff) return;
+    _loadingStaff = true;
+    try {
+      final api = EduTrackApi.instance;
+      final responses = await Future.wait([
+        api.request('staff.classes.list'), api.request('staff.assignments.list'), api.request('staff.notices.list'),
+        api.request('staff.materials.list'), api.request('notifications.list'),
+      ]);
+      final rows = _maps(responses[0]['classes']);
+      final classes = rows.map((r) {
+        final subjectRows = _maps(r['subjects']);
+        final students = _maps(r['students']).where((s) => s['accountStatus'] == 'active').toList();
+        final label = _str(r,'className');
+        final duplicate = rows.where((c) => _str(c,'className') == label).length > 1;
+        return _StaffClass(
+          id: _str(r,'id'), name: duplicate ? '$label (${_str(r,'classCode')})' : label,
+          department: _str(r,'departmentName'), batch: students.isEmpty ? _str(r,'academicYear') : '${students.first['admissionBatch']} - ${(int.tryParse(students.first['admissionBatch'].toString()) ?? 0) + 4}',
+          subjects: subjectRows.map((s) => _str(s,'name')).toList(),
+          subjectIds: {for (final s in subjectRows) _str(s,'name'): _str(s,'id')},
+          students: students.map((s) => _Student(_str(s,'fullName'),_str(s,'rollNumber'),_str(s,'email'),_str(s,'phone'),_str(s,'parentPhone'),_str(s,'id'))).toList(),
+        );
+      }).toList();
+      final names = {for(final c in classes) c.id:c.name};
+      if (!mounted) return;
+      setState(() {
+        _classes..clear()..addAll(classes);
+        _assignments..clear()..addAll(_maps(responses[1]['assignments']).map((r)=>_Assignment(
+          id: _str(r,r'$id'), title:_str(r,'title'), description:_str(r,'description'), className:names[_str(r,'class_id')] ?? '', deadline:_dateValue(r['due_date']), reminderDays:(r['reminder_days'] as num?)?.toInt() ?? 3, attachments:_remoteFiles(r['attachments']))));
+        _notices..clear()..addAll(_maps(responses[2]['notices']).map((r)=>_Notice(
+          id:_str(r,r'$id'), title:_str(r,'title'), description:_str(r,'content'), className:names[_str(r,'class_id')] ?? '', createdAt:_dateValue(r[r'$createdAt']), attachments:_remoteFiles(r['attachments']))));
+        _materials..clear()..addAll(_maps(responses[3]['materials']).map((r)=>_Material(
+          id:_str(r,r'$id'), title:_str(r,'title'), className:names[_str(r,'class_id')] ?? '', attachments:_remoteFiles(r['attachments']))));
+        _notifications..clear()..addAll(_maps(responses[4]['notifications']).map((r)=>_StaffNotification(_str(r,'message'),_dateValue(r[r'$createdAt']),_str(r,r'$id'))));
+      });
+    } catch (e) { if (mounted) _showMessage(context,'Could not sync staff database: $e'); }
+    finally { _loadingStaff = false; }
   }
 
   String _date(DateTime value) =>
@@ -149,7 +103,10 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
   }
 
   Future<bool> _confirmPassword() async {
-    return _askForPassword(context, _currentPassword);
+    final entered=await _askForPassword(context,widget.initialPassword.isEmpty?'':_currentPassword);
+    if(entered==null)return false;
+    _currentPassword=entered; // memory only; server performs the real verification
+    return true;
   }
 
   void _addNotification(String message) {
@@ -158,8 +115,11 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
     });
   }
 
-  void _openPage(Widget page) {
-    Navigator.push(context, MaterialPageRoute(builder: (_) => page));
+  Future<void> _openPage(Widget page) async {
+    await _loadStaffData();
+    if (!mounted) return;
+    await Navigator.push(context, MaterialPageRoute(builder: (_) => page));
+    if (mounted) await _loadStaffData();
   }
 
   Future<void> _handleSystemBack() async {
@@ -201,19 +161,23 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
       _buildHome(),
       _NotificationsPage(
         notifications: _notifications,
-        confirmPassword: _confirmPassword,
+        refresh: _loadStaffData,
       ),
       _MaterialsPage(
         classes: _classes,
         materials: _materials,
         confirmPassword: _confirmPassword,
+        currentPassword: () => _currentPassword,
+        refresh: _loadStaffData,
         onAdd: (item) => setState(() => _materials.add(item)),
       ),
       _SettingsPage(
         staffId: widget.staffId,
         onLogout: widget.onLogout,
-        onPasswordChanged: (password) {
-          setState(() => _currentPassword = password);
+        onPasswordChanged: (password) async {
+          if(widget.initialPassword.isEmpty&&!await _confirmPassword())throw Exception('Password change cancelled.');
+          await EduTrackApi.instance.changePassword(password,currentPassword:_currentPassword);
+          if(mounted) setState(() => _currentPassword = password);
           widget.onPasswordChanged(password);
         },
       ),
@@ -231,26 +195,27 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
         selectedIndex: _navigationIndex,
         onDestinationSelected: (index) {
           setState(() => _navigationIndex = index);
+          _loadStaffData();
         },
         backgroundColor: Colors.white,
         indicatorColor: staffBlue.withValues(alpha: 0.12),
-        destinations: const [
-          NavigationDestination(
+        destinations: [
+          const NavigationDestination(
             icon: Icon(Icons.home_outlined),
             selectedIcon: Icon(Icons.home, color: staffBlue),
             label: 'Home',
           ),
           NavigationDestination(
-            icon: Icon(Icons.notifications_outlined),
-            selectedIcon: Icon(Icons.notifications, color: staffBlue),
+            icon: Badge.count(count:_notifications.length,isLabelVisible:_notifications.isNotEmpty,child:const Icon(Icons.notifications_outlined)),
+            selectedIcon: Badge.count(count:_notifications.length,isLabelVisible:_notifications.isNotEmpty,child:const Icon(Icons.notifications, color: staffBlue)),
             label: 'Notifications',
           ),
-          NavigationDestination(
+          const NavigationDestination(
             icon: Icon(Icons.menu_book_outlined),
             selectedIcon: Icon(Icons.menu_book, color: staffBlue),
             label: 'Study Materials',
           ),
-          NavigationDestination(
+          const NavigationDestination(
             icon: Icon(Icons.settings_outlined),
             selectedIcon: Icon(Icons.settings, color: staffBlue),
             label: 'Settings',
@@ -291,11 +256,7 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
             ),
             IconButton(
               onPressed: () => setState(() => _navigationIndex = 1),
-              icon: const Icon(
-                Icons.notifications_none_rounded,
-                color: staffBlue,
-                size: 27,
-              ),
+              icon: Badge.count(count:_notifications.length,isLabelVisible:_notifications.isNotEmpty,child:const Icon(Icons.notifications_none_rounded,color:staffBlue,size:27)),
             ),
           ],
         ),
@@ -341,6 +302,7 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
                 _MyClassesPage(
                   classes: _classes,
                   confirmPassword: _confirmPassword,
+                  refresh: _loadStaffData,
                 ),
               ),
             ),
@@ -355,10 +317,18 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
                   assignments: _assignments,
                   date: _date,
                   confirmPassword: _confirmPassword,
+                  currentPassword: () => _currentPassword,
                   onChanged: () => setState(() {}),
                   onAddNotification: _addNotification,
                 ),
               ),
+            ),
+            _homeTile(
+              'Materials',
+              'Upload and manage files',
+              Icons.menu_book_outlined,
+              const Color(0xFFE9EEFF),
+              () {setState(() => _navigationIndex = 2); _loadStaffData();},
             ),
             _homeTile(
               'Notice',
@@ -371,6 +341,7 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
                   notices: _notices,
                   date: _date,
                   confirmPassword: _confirmPassword,
+                  currentPassword: () => _currentPassword,
                   onChanged: () => setState(() {}),
                   onAddNotification: _addNotification,
                 ),
@@ -386,10 +357,26 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
                   classes: _classes,
                   records: _attendance,
                   date: _date,
+                  refresh: _loadStaffData,
                   onChanged: () => setState(() {}),
                 ),
               ),
             ),
+            _homeTile(
+              'Notifications',
+              'View recent notifications',
+              Icons.notifications_outlined,
+              const Color(0xFFFFF0E4),
+              () {setState(() => _navigationIndex = 1); _loadStaffData();},
+            ),
+            _homeTile(
+              'Settings',
+              'Manage your account',
+              Icons.settings_outlined,
+              const Color(0xFFE5F7EF),
+              () {setState(() => _navigationIndex = 3); _loadStaffData();},
+            ),
+            _homeTile('Complaint Box','View and post campus complaints',Icons.feedback_outlined,const Color(0xFFF2EAFE),()=>Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>const ComplaintBoxScreen(role:'staff')))),
           ],
         ),
       ],
@@ -489,7 +476,7 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
                   color: color,
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: Icon(icon, color: staffBlue, size: 25),
+                child: title=='Notifications' ? Badge.count(count:_notifications.length,isLabelVisible:_notifications.isNotEmpty,child:Icon(icon,color:staffBlue,size:25)) : Icon(icon, color: staffBlue, size: 25),
               ),
               const SizedBox(height: 12),
               Text(
@@ -501,10 +488,11 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
                 ),
               ),
               const SizedBox(height: 4),
-              Text(
-                subtitle,
-                style: const TextStyle(color: staffMuted, fontSize: 11),
-              ),
+              Flexible(child: LayoutBuilder(builder: (context, constraints) {
+                return FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft,
+                  child: ConstrainedBox(constraints: BoxConstraints(maxWidth: constraints.maxWidth),
+                    child: Text(subtitle, style: const TextStyle(color: staffMuted, fontSize: 11))));
+              })),
             ],
           ),
         ),
@@ -517,65 +505,73 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
 // MY CLASSES AND STUDENT MANAGEMENT
 // -----------------------------------------------------------------------------
 
-class _MyClassesPage extends StatelessWidget {
+class _MyClassesPage extends StatefulWidget {
   final List<_StaffClass> classes;
   final Future<bool> Function() confirmPassword;
-
-  const _MyClassesPage({required this.classes, required this.confirmPassword});
-
+  final Future<void> Function() refresh;
+  const _MyClassesPage({required this.classes,required this.confirmPassword,required this.refresh});
   @override
-  Widget build(BuildContext context) {
-    return _pageScaffold(
-      title: 'My Class',
-      child: ListView(
-        padding: const EdgeInsets.all(18),
-        children: [
-          const Text(
-            'Classes assigned to you',
-            style: TextStyle(color: staffMuted),
-          ),
-          const SizedBox(height: 15),
-          ...classes.map(
-            (item) => Card(
-              elevation: 0,
-              color: Colors.white,
-              margin: const EdgeInsets.only(bottom: 12),
-              child: ListTile(
-                contentPadding: const EdgeInsets.all(15),
-                leading: CircleAvatar(
-                  backgroundColor: const Color(0xFFE9EEFF),
-                  child: Text(
-                    item.name,
-                    style: const TextStyle(
-                      color: staffBlue,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ),
-                title: Text(
-                  'Class ${item.name}',
-                  style: const TextStyle(fontWeight: FontWeight.bold),
-                ),
-                subtitle: Text(
-                  '${item.department}\n${item.batch} ΓÇó ${item.students.length} students',
-                ),
-                isThreeLine: true,
-                trailing: const Icon(Icons.arrow_forward_ios, size: 16),
-                onTap: () => Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => _ClassDetailsPage(
-                      staffClass: item,
-                      confirmPassword: confirmPassword,
-                    ),
-                  ),
-                ),
-              ),
+  State<_MyClassesPage> createState()=>_MyClassesPageState();
+}
+class _MyClassesPageState extends State<_MyClassesPage>{
+  bool _busy=false;
+  Future<void> _addClass() async {
+    if(_busy)return;
+    setState(()=>_busy=true);
+    try {
+      final chosen=await _classToAdd(context,allowRemove:true);
+      if(chosen==null || !mounted)return;
+      if(chosen.remove) {
+        final approved=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+          title:const Text('Remove Class?'),content:Text('Remove ${chosen.name} from My Class only? Shared records will remain.'),
+          actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),
+            FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Remove'))],
+        ));
+        if(approved!=true || !mounted)return;
+      }
+      await EduTrackApi.instance.request(chosen.remove?'staff.classes.remove':'staff.classes.select',payload:{'classId':chosen.id});
+      await widget.refresh();
+      if(mounted)_showMessage(context,chosen.remove?'Class removed from My Class.':'Class added.');
+    }catch(e){if(mounted)_showMessage(context,'Could not update class selection: $e');}
+    finally{if(mounted)setState(()=>_busy=false);}
+  }
+  Future<void> _removeClass(_StaffClass cls) async {
+    if(_busy)return;
+    final approved=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+      title:const Text('Remove Class?'),content:Text('Remove '+cls.name+' from My Class only? Shared records will remain.'),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),
+        FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Remove'))],
+    ));
+    if(approved!=true || !mounted)return;
+    setState(()=>_busy=true);
+    try{
+      await EduTrackApi.instance.request('staff.classes.remove',payload:{'classId':cls.id});
+      await widget.refresh();
+      if(mounted)_showMessage(context,'Class removed from My Class.');
+    }catch(e){if(mounted)_showMessage(context,'Could not remove class: $e');}
+    finally{if(mounted)setState(()=>_busy=false);}
+  }
+  @override
+  Widget build(BuildContext context){
+    return _pageScaffold(title:'My Class',child:ListView(padding:const EdgeInsets.all(18),children:[
+      Row(children:[const Expanded(child:Text('Classes assigned to you',style:TextStyle(color:staffMuted))),
+        FilledButton.icon(onPressed:_busy?null:_addClass,icon:const Icon(Icons.add),label:const Text('Add Class'))]),
+      const SizedBox(height:15),
+      if(widget.classes.isEmpty)const _EmptyState(icon:Icons.school_outlined,title:'No classes',message:'Choose an admin-created class using Add Class.'),
+      ...widget.classes.map((item)=>Card(elevation:0,color:Colors.white,margin:const EdgeInsets.only(bottom:12),
+        child:ListTile(contentPadding:const EdgeInsets.all(15),
+          leading:CircleAvatar(backgroundColor:const Color(0xFFE9EEFF),child:FittedBox(child:Text(item.name,style:const TextStyle(color:staffBlue,fontWeight:FontWeight.bold)))),
+          title:Text('Class '+item.name,style:const TextStyle(fontWeight:FontWeight.bold)),
+          subtitle:Text(item.department+'\n'+item.batch+' • '+item.students.length.toString()+' students'),isThreeLine:true,
+          trailing:Row(mainAxisSize:MainAxisSize.min,children:[
+            PopupMenuButton<String>(
+              tooltip:'Class options',enabled:!_busy,icon:const Icon(Icons.more_vert,color:staffMuted),
+              onSelected:(_)=>_removeClass(item),
+              itemBuilder:(_)=>const [PopupMenuItem(value:'remove',child:Text('Remove class'))],
             ),
-          ),
-        ],
-      ),
-    );
+            const Icon(Icons.arrow_forward_ios,size:16)]),
+          onTap:()=>Navigator.push(context,MaterialPageRoute(builder:(_)=>_ClassDetailsPage(staffClass:item,confirmPassword:widget.confirmPassword)))))),
+    ]));
   }
 }
 
@@ -654,22 +650,7 @@ class _ClassDetailsPageState extends State<_ClassDetailsPage> {
 
     if (result == null || !mounted) return;
 
-    if (student == null) {
-      if (widget.staffClass.students.any(
-        (s) => s.rollNumber.toLowerCase() == result.rollNumber.toLowerCase(),
-      )) {
-        _showMessage(context, 'This Student ID already exists in this class.');
-        return;
-      }
-      setState(() => widget.staffClass.students.add(result));
-      _showMessage(context, 'Student added successfully.');
-    } else {
-      final index = widget.staffClass.students.indexOf(student);
-      if (index >= 0) {
-        setState(() => widget.staffClass.students[index] = result);
-        _showMessage(context, 'Student details updated.');
-      }
-    }
+    _showMessage(context, 'Only Admin can add or edit student records. No changes were saved.');
   }
 
   Future<void> _deleteStudent(_Student student) async {
@@ -695,8 +676,7 @@ class _ClassDetailsPageState extends State<_ClassDetailsPage> {
     if (confirmed != true || !mounted) return;
     if (!await widget.confirmPassword() || !mounted) return;
 
-    setState(() => widget.staffClass.students.remove(student));
-    _showMessage(context, 'Student removed.');
+    _showMessage(context, 'Only Admin can remove student records. No changes were saved.');
   }
 
   @override
@@ -746,6 +726,10 @@ class _ClassDetailsPageState extends State<_ClassDetailsPage> {
               ],
             ),
           ),
+          const SizedBox(height:12),
+          SizedBox(width:double.infinity,child:OutlinedButton.icon(
+            onPressed:()=>_downloadAttendance(context,staffClass),
+            icon:const Icon(Icons.download),label:const Text('Export Attendance'))),
           const SizedBox(height: 22),
           const Text(
             'Subjects',
@@ -872,6 +856,7 @@ class _AssignmentsPage extends StatefulWidget {
   final List<_Assignment> assignments;
   final String Function(DateTime) date;
   final Future<bool> Function() confirmPassword;
+  final String Function() currentPassword;
   final VoidCallback onChanged;
   final void Function(String) onAddNotification;
 
@@ -880,6 +865,7 @@ class _AssignmentsPage extends StatefulWidget {
     required this.assignments,
     required this.date,
     required this.confirmPassword,
+    required this.currentPassword,
     required this.onChanged,
     required this.onAddNotification,
   });
@@ -895,20 +881,20 @@ class _AssignmentsPageState extends State<_AssignmentsPage> {
   bool _selectionMode = false;
 
   Future<void> _deleteItems(List<_Assignment> items) async {
-    if (items.isEmpty) {
-      _showMessage(context, 'Select assignments to delete.');
-      return;
-    }
-
-    if (!await widget.confirmPassword() || !mounted) return;
-
-    setState(() {
-      widget.assignments.removeWhere(items.contains);
-      _selected.clear();
-      _selectionMode = false;
-    });
-    widget.onChanged();
-    _showMessage(context, '${items.length} assignment(s) deleted.');
+    if(items.isEmpty || items.any((item)=>item.id.isEmpty)) { _showMessage(context,'Select synced assignments first.'); return; }
+    if(!await widget.confirmPassword() || !mounted)return;
+    try {
+      final api=EduTrackApi.instance;
+      for (final item in items) {
+        final response=await api.request('staff.submissions.list',payload:{'assignmentId':item.id});
+        if (_maps(response['submissions']).isNotEmpty) { if(mounted) _showMessage(context,'Assignments with student submissions cannot be deleted here.'); return; }
+      }
+      await api.request('staff.assignments.delete',payload:{'ids':items.map((item)=>item.id).toList(),'confirmPassword':widget.currentPassword()});
+      if(!mounted)return;
+      setState(() {widget.assignments.removeWhere(items.contains); _selected.clear(); _selectionMode=false;});
+      widget.onChanged();
+      _showMessage(context,'Selected assignments deleted.');
+    } catch(e) {if(mounted)_showMessage(context,'Delete not completed: $e');}
   }
 
   @override
@@ -1191,11 +1177,26 @@ class _AssignmentsPageState extends State<_AssignmentsPage> {
     description.dispose();
 
     if (result == null || !mounted) return;
-    setState(() => widget.assignments.add(result));
-    widget.onChanged();
-    widget.onAddNotification(
-      'New assignment "${result.title}" published for class ${result.className}.',
-    );
+    try {
+      final cls = _classFor(widget.classes,result.className);
+      final subject = await _chooseSubject(context,cls);
+      if (subject == null || !mounted) return;
+      final api = EduTrackApi.instance;
+      final files = await api.prepareAttachments(result.attachments);
+      final response = await api.request('staff.assignments.save', payload:{
+        'title':result.title,'description':result.description,'classId':cls.id,'subjectId':subject,
+        'dueDate':DateTime(result.deadline.year,result.deadline.month,result.deadline.day,23,59,59).toUtc().toIso8601String(),
+        'assignmentStatus':'published','maxMarks':100,'reminderDays':result.reminderDays,
+      });
+      final row = Map<String,dynamic>.from(response['assignment'] as Map);
+      final id = _str(row,r'$id');
+      final errors = await api.uploadAttachments('assignment',id,files);
+      final attached = await _readAttachments('assignment',id);
+      if (!mounted) return;
+      setState(()=>widget.assignments.add(_Assignment(id:id,title:result.title,description:result.description,className:result.className,deadline:result.deadline,reminderDays:result.reminderDays,attachments:attached)));
+      widget.onChanged();
+      _showMessage(context,errors.isEmpty ? 'Assignment published.' : 'Assignment saved; some attachments failed: ${errors.join('; ')}');
+    } catch (e) { if (mounted) _showMessage(context,'Assignment not completed: $e'); }
   }
 }
 
@@ -1208,6 +1209,7 @@ class _NoticesPage extends StatefulWidget {
   final List<_Notice> notices;
   final String Function(DateTime) date;
   final Future<bool> Function() confirmPassword;
+  final String Function() currentPassword;
   final VoidCallback onChanged;
   final void Function(String) onAddNotification;
 
@@ -1216,6 +1218,7 @@ class _NoticesPage extends StatefulWidget {
     required this.notices,
     required this.date,
     required this.confirmPassword,
+    required this.currentPassword,
     required this.onChanged,
     required this.onAddNotification,
   });
@@ -1225,25 +1228,25 @@ class _NoticesPage extends StatefulWidget {
 }
 
 class _NoticesPageState extends State<_NoticesPage> {
+  bool _publishingNotice=false;
+  String _noticeLabel='';
+  double? _noticeProgress;
   String _search = '';
   String? _selectedClass;
   final Set<_Notice> _selected = {};
   bool _selectionMode = false;
 
   Future<void> _deleteItems(List<_Notice> items) async {
-    if (items.isEmpty) {
-      _showMessage(context, 'Select notices to delete.');
-      return;
-    }
-    if (!await widget.confirmPassword() || !mounted) return;
-
-    setState(() {
-      widget.notices.removeWhere(items.contains);
-      _selected.clear();
-      _selectionMode = false;
-    });
-    widget.onChanged();
-    _showMessage(context, '${items.length} notice(s) deleted.');
+    if(items.isEmpty || items.any((item)=>item.id.isEmpty)) { _showMessage(context,'Select synced notices first.'); return; }
+    if(!await widget.confirmPassword() || !mounted)return;
+    try {
+      final api=EduTrackApi.instance;
+      await api.request('staff.notices.delete',payload:{'ids':items.map((item)=>item.id).toList(),'confirmPassword':widget.currentPassword()});
+      if(!mounted)return;
+      setState(() {widget.notices.removeWhere(items.contains); _selected.clear(); _selectionMode=false;});
+      widget.onChanged();
+      _showMessage(context,'Selected notices deleted.');
+    } catch(e) {if(mounted)_showMessage(context,'Delete not completed: $e');}
   }
 
   @override
@@ -1278,7 +1281,7 @@ class _NoticesPageState extends State<_NoticesPage> {
           SizedBox(
             width: double.infinity,
             child: FilledButton.icon(
-              onPressed: _selectedClass == null
+              onPressed: _publishingNotice?null:_selectedClass == null
                   ? () => _showMessage(context, 'Select a class first.')
                   : _createNotice,
               icon: const Icon(Icons.add),
@@ -1286,6 +1289,7 @@ class _NoticesPageState extends State<_NoticesPage> {
               style: FilledButton.styleFrom(backgroundColor: staffBlue),
             ),
           ),
+          if(_publishingNotice)Padding(padding:const EdgeInsets.symmetric(vertical:12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(_noticeLabel),const SizedBox(height:8),LinearProgressIndicator(value:_noticeProgress,semanticsLabel:'Notice upload progress'),if(_noticeProgress!=null)Text('${(_noticeProgress!*100).floor()}%')])),
           _selectionBar(
             selectionMode: _selectionMode,
             selectedCount: _selected.length,
@@ -1384,6 +1388,7 @@ class _NoticesPageState extends State<_NoticesPage> {
   }
 
   Future<void> _createNotice() async {
+    if(_publishingNotice)return;
     final title = TextEditingController();
     final description = TextEditingController();
     final attachments = <PlatformFile>[];
@@ -1454,12 +1459,22 @@ class _NoticesPageState extends State<_NoticesPage> {
     description.dispose();
     if (result == null || !mounted) return;
 
-    setState(() => widget.notices.add(result));
-    widget.onChanged();
-    widget.onAddNotification(
-      'New notice "${result.title}" published for class ${result.className}.',
-    );
-    _showMessage(context, 'Notice published.');
+    try {
+      final cls = _classFor(widget.classes,result.className);
+      final api = EduTrackApi.instance;
+      setState((){_publishingNotice=true;_noticeLabel='Preparing files';_noticeProgress=null;});
+      final files = await api.prepareAttachments(result.attachments,entityType:'notice');
+      if(mounted)setState(()=>_noticeLabel='Publishing');
+      final response = await api.request('staff.notices.save',payload:{'title':result.title,'content':result.description.isEmpty?result.title:result.description,'audience':'class','classId':cls.id,'isPublished':true});
+      final id = _str(Map<String,dynamic>.from(response['notice'] as Map),r'$id');
+      final errors = await api.uploadAttachments('notice',id,files,onProgress:(label,progress){if(mounted)setState((){_noticeLabel=label;_noticeProgress=progress;});});
+      final attached = await _readAttachments('notice',id);
+      if (!mounted) return;
+      setState(()=>widget.notices.add(_Notice(id:id,title:result.title,description:result.description,className:result.className,createdAt:result.createdAt,attachments:attached)));
+      widget.onChanged();
+      _showMessage(context,errors.isEmpty ? 'Notice published.' : 'Notice saved; some attachments failed: ${errors.join('; ')}');
+    } catch (e) { if(mounted) _showMessage(context,'Notice not completed: $e'); }
+    finally {if(mounted)setState(()=>_publishingNotice=false);}
   }
 }
 
@@ -1472,12 +1487,14 @@ class _AttendancePage extends StatefulWidget {
   final List<_AttendanceRecord> records;
   final String Function(DateTime) date;
   final VoidCallback onChanged;
+  final Future<void> Function() refresh;
 
   const _AttendancePage({
     required this.classes,
     required this.records,
     required this.date,
     required this.onChanged,
+    required this.refresh,
   });
 
   @override
@@ -1488,6 +1505,10 @@ class _AttendancePageState extends State<_AttendancePage> {
   String _search = '';
   String? _selectedClass;
   DateTime _selectedDate = DateTime.now();
+  String? _selectedSubject;
+  bool _loadingAttendance = false;
+  bool _choosingSubject = false;
+  int _attendanceRequest = 0;
   final Map<String, bool> _marked = {};
 
   @override
@@ -1516,10 +1537,15 @@ class _AttendancePageState extends State<_AttendancePage> {
           _classFilter(
             classes: filtered,
             selected: _selectedClass,
-            onSelected: (v) => setState(() {
-              _selectedClass = v;
-              _loadExistingAttendance();
-            }),
+            onSelected: (v) async {
+              if (_choosingSubject || _loadingAttendance) return;
+              if (v == null) {
+                _attendanceRequest++;
+                setState(() { _selectedClass = null; _selectedSubject = null; _marked.clear(); });
+                return;
+              }
+              await _openSubjectPicker(_classFor(widget.classes,v));
+            },
           ),
           const SizedBox(height: 12),
           Card(
@@ -1533,8 +1559,15 @@ class _AttendancePageState extends State<_AttendancePage> {
               onTap: _pickDate,
             ),
           ),
+          const SizedBox(height:10),
+          OutlinedButton.icon(
+            onPressed: _choosingSubject || _loadingAttendance ? null : () => _openSubjectPicker(currentClass),
+            icon:const Icon(Icons.book_outlined),
+            label:const Text('Choose / Add Subject'),
+          ),
           if (currentClass != null) ...[
-            const SizedBox(height: 18),
+            OutlinedButton.icon(onPressed:()=>_downloadAttendance(context,_classFor(widget.classes,_selectedClass!)),icon:const Icon(Icons.download),label:const Text('Export Attendance')),
+            const SizedBox(height:18),
             Row(
               children: [
                 Expanded(child: _countCard('Present', present, Colors.green)),
@@ -1618,26 +1651,91 @@ class _AttendancePageState extends State<_AttendancePage> {
               ),
             ),
           ] else
-            const _EmptyState(
+            _EmptyState(
               icon: Icons.fact_check_outlined,
               title: 'Select a class',
-              message: 'Search and select a class to mark attendance.',
+              message: widget.classes.isEmpty
+                  ? 'No classes selected yet. Tap Choose / Add Subject to add a class first.'
+                  : 'Choose a class above, or tap Choose / Add Subject to select one.',
             ),
         ],
       ),
     );
   }
 
-  void _loadExistingAttendance() {
-    _marked.clear();
-    for (final record in widget.records) {
-      if (record.className == _selectedClass &&
-          record.date.year == _selectedDate.year &&
-          record.date.month == _selectedDate.month &&
-          record.date.day == _selectedDate.day) {
-        _marked.addAll(record.statuses);
+  Future<void> _openSubjectPicker(_StaffClass? selected) async {
+    if (_choosingSubject || _loadingAttendance) return;
+    setState(() => _choosingSubject = true);
+    try {
+      var cls = selected;
+      if (cls == null && widget.classes.isEmpty) {
+        final choice = await _classToAdd(context);
+        if (choice == null || choice.remove || !mounted) return;
+        final id=choice.id;
+        await EduTrackApi.instance.request('staff.classes.select',payload:{'classId':id});
+        await widget.refresh();
+        if (!mounted) return;
+        for (final item in widget.classes) {
+          if (item.id == id) cls = item;
+        }
+        if (cls == null) {
+          _showMessage(context,'Class added. Refresh My Class and try again.');
+          return;
+        }
+      } else if (cls == null) {
+        cls = await showDialog<_StaffClass>(
+          context:context,
+          builder:(ctx)=>AlertDialog(
+            title:const Text('Choose a class'),
+            content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+              for(final item in widget.classes) ListTile(
+                title:Text(item.name),subtitle:Text(item.department),
+                onTap:()=>Navigator.pop(ctx,item),
+              ),
+            ])),
+            actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cancel'))],
+          ),
+        );
       }
+      if (!mounted || cls == null || !widget.classes.any((item)=>item.id == cls!.id)) return;
+      final selectedClass = cls;
+      if (_selectedClass != selectedClass.name) {
+        _attendanceRequest++;
+        setState(() {
+          _selectedClass = selectedClass.name;
+          _selectedSubject = null;
+          _marked.clear();
+        });
+      }
+      final subject = await _chooseAttendanceSubject(context,selectedClass,widget.refresh);
+      if (!mounted || subject == null || _selectedClass != selectedClass.name) return;
+      setState(()=>_selectedSubject=subject);
+      await _loadExistingAttendance();
+    } catch(e) {
+      if (mounted) _showMessage(context,'Could not select class or subject: $e');
+    } finally {
+      if (mounted) setState(()=>_choosingSubject=false);
     }
+  }
+
+  Future<void> _loadExistingAttendance() async {
+    final subject = _selectedSubject;
+    if (_selectedClass == null || subject == null) return;
+    final request = ++_attendanceRequest;
+    setState(() { _marked.clear(); _loadingAttendance = true; });
+    try {
+      final cls = _classFor(widget.classes,_selectedClass);
+      final response = await EduTrackApi.instance.request('staff.attendance.get',payload:{'classId':cls.id,'subjectId':subject,'date':_dayValue(_selectedDate)});
+      if(!mounted || request != _attendanceRequest || _selectedSubject != subject) return;
+      final rollById = {for(final s in cls.students)s.id:s.rollNumber};
+      setState(() {
+        for(final row in _maps(response['records'])) {
+          final roll = rollById[_str(row,'student_id')];
+          if(roll != null) _marked[roll] = ['present','late','excused'].contains(row['attendance_status']);
+        }
+      });
+    } catch(e) { if(mounted) _showMessage(context,'Could not load attendance: $e'); }
+    finally { if(mounted && request == _attendanceRequest) setState(()=>_loadingAttendance=false); }
   }
 
   Widget _countCard(String title, int count, Color color) {
@@ -1693,35 +1791,27 @@ class _AttendancePageState extends State<_AttendancePage> {
       lastDate: DateTime.now().add(const Duration(days: 365)),
     );
     if (value != null) {
-      setState(() {
-        _selectedDate = value;
-        _loadExistingAttendance();
-      });
+      setState(() => _selectedDate = value);
+      await _loadExistingAttendance();
     }
   }
 
-  void _saveAttendance() {
-    final index = widget.records.indexWhere(
-      (r) =>
-          r.className == _selectedClass &&
-          r.date.year == _selectedDate.year &&
-          r.date.month == _selectedDate.month &&
-          r.date.day == _selectedDate.day,
-    );
-
-    final record = _AttendanceRecord(
-      className: _selectedClass!,
-      date: _selectedDate,
-      statuses: Map.of(_marked),
-    );
-
-    if (index >= 0) {
-      widget.records[index] = record;
-    } else {
-      widget.records.add(record);
-    }
-    widget.onChanged();
-    _showMessage(context, 'Attendance saved for class $_selectedClass.');
+  Future<void> _saveAttendance() async {
+    final subject = _selectedSubject;
+    if (_loadingAttendance || subject == null) { _showMessage(context,'Select a subject and wait for attendance to load.'); return; }
+    try {
+      final cls = _classFor(widget.classes,_selectedClass);
+      if (cls.students.isEmpty || cls.students.any((s)=>!_marked.containsKey(s.rollNumber))) { _showMessage(context,'Mark attendance for each active student.'); return; }
+      setState(()=>_loadingAttendance=true);
+      await EduTrackApi.instance.request('staff.attendance.save',payload:{
+        'classId':cls.id,'subjectId':subject,'date':_dayValue(_selectedDate),
+        'entries':cls.students.map((s)=>{'studentId':s.id,'status':_marked[s.rollNumber]==true?'present':'absent'}).toList(),
+      });
+      if(!mounted) return;
+      widget.onChanged();
+      _showMessage(context,'Attendance saved for class $_selectedClass.');
+    } catch(e) { if(mounted) _showMessage(context,'Attendance not saved: $e'); }
+    finally { if(mounted) setState(()=>_loadingAttendance=false); }
   }
 }
 
@@ -1733,13 +1823,17 @@ class _MaterialsPage extends StatefulWidget {
   final List<_StaffClass> classes;
   final List<_Material> materials;
   final Future<bool> Function() confirmPassword;
+  final String Function() currentPassword;
   final void Function(_Material) onAdd;
+  final Future<void> Function() refresh;
 
   const _MaterialsPage({
     required this.classes,
     required this.materials,
     required this.confirmPassword,
+    required this.currentPassword,
     required this.onAdd,
+    required this.refresh,
   });
 
   @override
@@ -1747,24 +1841,66 @@ class _MaterialsPage extends StatefulWidget {
 }
 
 class _MaterialsPageState extends State<_MaterialsPage> {
+  bool _uploadingMaterial=false;
+  String _uploadLabel='';
+  double? _uploadProgress;
   String _search = '';
   String? _selectedClass;
   final Set<_Material> _selected = {};
   bool _selectionMode = false;
+  bool _mutating = false;
+
+  Future<void> _renameItem(_Material item) async {
+    if(_mutating || item.id.isEmpty)return;
+    final controller=TextEditingController(text:item.title);
+    final route=DialogRoute<String>(context:context,builder:(ctx)=>AlertDialog(
+      title:const Text('Edit Material Name'),
+      content:TextField(controller:controller,autofocus:true,maxLength:200,decoration:const InputDecoration(labelText:'Material title')),
+      actions:[
+        TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cancel')),
+        FilledButton(onPressed:(){final value=controller.text.trim();if(value.isNotEmpty)Navigator.pop(ctx,value);},child:const Text('Save Name')),
+      ],
+    ));
+    final value=await Navigator.of(context).push(route);await route.completed;controller.dispose();
+    if(value==null || value==item.title || !mounted || _mutating)return;
+    setState(()=>_mutating=true);
+    try {
+      if(!await widget.confirmPassword() || !mounted)return;
+      final result=await EduTrackApi.instance.request('staff.materials.rename',payload:{'id':item.id,'title':value,'confirmPassword':widget.currentPassword()});
+      final material=result['material'];
+      if(material is! Map || material[r'$id']!=item.id || material['title']!=value)throw StateError('Server did not confirm the new title.');
+      if(!mounted)return;
+      setState(() {
+        final index=widget.materials.indexWhere((m)=>m.id==item.id);
+        if(index>=0){final current=widget.materials[index];widget.materials[index]=_Material(id:current.id,title:value,className:current.className,attachments:current.attachments);}
+        _selected.clear();_selectionMode=false;
+      });
+      _showMessage(context,'Material renamed.');
+    } catch(e){if(mounted)_showMessage(context,'Rename not completed: $e');}
+    finally {if(mounted)setState(()=>_mutating=false);}
+  }
 
   Future<void> _deleteItems(List<_Material> items) async {
-    if (items.isEmpty) {
-      _showMessage(context, 'Select materials to delete.');
-      return;
-    }
-    if (!await widget.confirmPassword() || !mounted) return;
-
-    setState(() {
-      widget.materials.removeWhere(items.contains);
-      _selected.clear();
-      _selectionMode = false;
-    });
-    _showMessage(context, '${items.length} material(s) deleted.');
+    if(_mutating)return;
+    if(items.isEmpty || items.any((item)=>item.id.isEmpty)) { _showMessage(context,'Select synced materials first.'); return; }
+    final approved=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+      title:const Text('Delete Study Materials?'),
+      content:Text('Permanently delete ${items.length} selected material(s) and their attachments? Students will no longer be able to access them.'),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Delete Materials'))],
+    ));
+    if(approved!=true || !mounted || _mutating)return;
+    setState(()=>_mutating=true);
+    try {
+      if(!await widget.confirmPassword() || !mounted)return;
+      final api=EduTrackApi.instance;
+      final ids=items.map((item)=>item.id).toList();
+      final result=await api.request('staff.materials.delete',payload:{'ids':ids,'confirmPassword':widget.currentPassword()});
+      if(result['deletedCount']!=ids.length)throw StateError('Not all selected materials were confirmed deleted.');
+      if(!mounted)return;
+      setState(() {widget.materials.removeWhere((item)=>ids.contains(item.id)); _selected.clear(); _selectionMode=false;});
+      _showMessage(context,'Selected materials deleted.');
+    } catch(e) {if(mounted){await widget.refresh();if(mounted){setState((){_selected.clear();_selectionMode=false;});_showMessage(context,'Delete not completed: $e');}}}
+    finally {if(mounted)setState(()=>_mutating=false);}
   }
 
   @override
@@ -1804,7 +1940,7 @@ class _MaterialsPageState extends State<_MaterialsPage> {
           SizedBox(
             width: double.infinity,
             child: FilledButton.icon(
-              onPressed: _selectedClass == null
+              onPressed: _uploadingMaterial ? null : _selectedClass == null
                   ? () => _showMessage(context, 'Select a class first.')
                   : _uploadMaterial,
               icon: const Icon(Icons.upload_file),
@@ -1812,6 +1948,7 @@ class _MaterialsPageState extends State<_MaterialsPage> {
               style: FilledButton.styleFrom(backgroundColor: staffBlue),
             ),
           ),
+          if(_uploadingMaterial) Padding(padding: const EdgeInsets.symmetric(vertical:12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(_uploadLabel),const SizedBox(height:8),LinearProgressIndicator(value:_uploadProgress,semanticsLabel:'File upload progress'),if(_uploadProgress!=null) Text('${(_uploadProgress!*100).floor()}%')])),
           _selectionBar(
             selectionMode: _selectionMode,
             selectedCount: _selected.length,
@@ -1891,13 +2028,10 @@ class _MaterialsPageState extends State<_MaterialsPage> {
                   ),
                   trailing: _selectionMode
                       ? null
-                      : IconButton(
-                          icon: const Icon(
-                            Icons.delete_outline,
-                            color: Colors.redAccent,
-                          ),
-                          onPressed: () => _deleteItems([item]),
-                        ),
+                      : Row(mainAxisSize:MainAxisSize.min,children:[
+                          IconButton(tooltip:'Edit Material Name',icon:const Icon(Icons.edit_outlined,color:staffBlue),onPressed:_mutating?null:()=>_renameItem(item)),
+                          IconButton(tooltip:'Delete Material',icon:const Icon(Icons.delete_outline,color:Colors.redAccent),onPressed:_mutating?null:()=>_deleteItems([item])),
+                        ]),
                 ),
               );
             }),
@@ -1907,6 +2041,7 @@ class _MaterialsPageState extends State<_MaterialsPage> {
   }
 
   Future<void> _uploadMaterial() async {
+    if(_uploadingMaterial)return;
     final title = TextEditingController();
     final attachments = <PlatformFile>[];
 
@@ -1979,9 +2114,24 @@ class _MaterialsPageState extends State<_MaterialsPage> {
 
     title.dispose();
     if (result == null || !mounted) return;
-    widget.onAdd(result);
-    setState(() {});
-    _showMessage(context, 'Material added for class ${result.className}.');
+    try {
+      final cls = _classFor(widget.classes,result.className);
+      final subject = await _chooseSubject(context,cls);
+      if(subject == null || !mounted) return;
+      final api = EduTrackApi.instance;
+      setState((){_uploadingMaterial=true;_uploadLabel='Preparing files';_uploadProgress=null;});
+      final files = await api.prepareAttachments(result.attachments, entityType: 'study_material');
+      if(mounted)setState(()=>_uploadLabel='Publishing');
+      final response = await api.request('staff.materials.create',payload:{'title':result.title,'classId':cls.id,'subjectId':subject,'materialType':'notes'});
+      final id = _str(Map<String,dynamic>.from(response['material'] as Map),r'$id');
+      final errors = await api.uploadAttachments('study_material',id,files,onProgress:(label,progress){if(mounted)setState((){_uploadLabel=label;_uploadProgress=progress;});});
+      final attached = await _readAttachments('study_material',id);
+      if(!mounted) return;
+      widget.onAdd(_Material(id:id,title:result.title,className:result.className,attachments:attached));
+      setState(() {});
+      _showMessage(context,errors.isEmpty ? 'Material added.' : 'Material saved; some attachments failed: ${errors.join('; ')}');
+    } catch(e) { if(mounted) _showMessage(context,'Material not completed: $e'); }
+    finally { if(mounted)setState(()=>_uploadingMaterial=false); }
   }
 }
 
@@ -1991,11 +2141,11 @@ class _MaterialsPageState extends State<_MaterialsPage> {
 
 class _NotificationsPage extends StatefulWidget {
   final List<_StaffNotification> notifications;
-  final Future<bool> Function() confirmPassword;
+  final Future<void> Function() refresh;
 
   const _NotificationsPage({
     required this.notifications,
-    required this.confirmPassword,
+    required this.refresh,
   });
 
   @override
@@ -2004,26 +2154,27 @@ class _NotificationsPage extends StatefulWidget {
 
 class _NotificationsPageState extends State<_NotificationsPage> {
   final Set<_StaffNotification> _selected = {};
+  final Set<String> _deletedIds = {};
   bool _selectionMode = false;
+  bool _deleting = false;
 
   Future<void> _deleteItems(List<_StaffNotification> items) async {
-    if (items.isEmpty) {
-      _showMessage(context, 'Select notifications to delete.');
-      return;
-    }
-    if (!await widget.confirmPassword() || !mounted) return;
-
-    setState(() {
-      widget.notifications.removeWhere(items.contains);
-      _selected.clear();
-      _selectionMode = false;
-    });
-    _showMessage(context, '${items.length} notification(s) deleted.');
+    if(_deleting)return;
+    if(items.isEmpty||items.any((item)=>item.id.isEmpty)){_showMessage(context,'Select synced notifications.');return;}
+    setState(()=>_deleting=true);
+    try {
+      final ids=items.map((item)=>item.id).toList();
+      if(!await deletePersonalNotifications(context,ids)||!mounted)return;
+      setState((){_deletedIds.addAll(ids);widget.notifications.removeWhere((item)=>ids.contains(item.id));_selected.clear();_selectionMode=false;});
+      _showMessage(context,'Notifications deleted.');
+      await widget.refresh();
+    } catch(e){if(mounted){await widget.refresh();if(mounted){setState((){_selected.clear();_selectionMode=false;});_showMessage(context,'Could not delete notifications: $e');}}}
+    finally {if(mounted)setState(()=>_deleting=false);}
   }
 
   @override
   Widget build(BuildContext context) {
-    final items = widget.notifications;
+    final items = widget.notifications.where((item)=>!_deletedIds.contains(item.id)).toList();
 
     return _pageScaffold(
       title: 'Notifications',
@@ -2121,7 +2272,7 @@ class _NotificationsPageState extends State<_NotificationsPage> {
 class _SettingsPage extends StatelessWidget {
   final String staffId;
   final VoidCallback onLogout;
-  final ValueChanged<String> onPasswordChanged;
+  final Future<void> Function(String) onPasswordChanged;
 
   const _SettingsPage({
     required this.staffId,
@@ -2202,7 +2353,7 @@ class _SettingsPage extends StatelessWidget {
 Future<void> _changePassword(
   BuildContext context,
   String loggedInStaffId,
-  ValueChanged<String> onPasswordChanged,
+  Future<void> Function(String) onPasswordChanged,
 ) async {
   final idController = TextEditingController();
   final passwordController = TextEditingController();
@@ -2292,10 +2443,7 @@ Future<void> _changePassword(
   confirmController.dispose();
 
   if (result != null) {
-    onPasswordChanged(result);
-    if (context.mounted) {
-      _showMessage(context, 'Password updated for this session.');
-    }
+    try { await onPasswordChanged(result); if(context.mounted) _showMessage(context,'Password updated.'); } catch(e) { if(context.mounted) _showMessage(context,'Password not changed: $e'); }
   }
 }
 
@@ -2303,14 +2451,14 @@ Future<void> _changePassword(
 // PASSWORD CONFIRMATION
 // -----------------------------------------------------------------------------
 
-Future<bool> _askForPassword(
+Future<String?> _askForPassword(
   BuildContext context,
   String correctPassword,
 ) async {
   final controller = TextEditingController();
   bool obscure = true;
 
-  final result = await showDialog<bool>(
+  final result = await showDialog<String>(
     context: context,
     builder: (dialogContext) => StatefulBuilder(
       builder: (context, setDialogState) => AlertDialog(
@@ -2319,7 +2467,7 @@ Future<bool> _askForPassword(
           mainAxisSize: MainAxisSize.min,
           children: [
             const Text(
-              'Enter your current Staff password to confirm deletion.',
+              'Enter your current Staff password to confirm this change.',
               style: TextStyle(color: staffMuted),
             ),
             const SizedBox(height: 14),
@@ -2341,14 +2489,14 @@ Future<bool> _askForPassword(
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
+            onPressed: () => Navigator.pop(dialogContext),
             child: const Text('Cancel'),
           ),
           FilledButton(
             style: FilledButton.styleFrom(backgroundColor: staffBlue),
             onPressed: () {
-              if (controller.text == correctPassword) {
-                Navigator.pop(dialogContext, true);
+              if (controller.text.isNotEmpty && (correctPassword.isEmpty || controller.text == correctPassword)) {
+                Navigator.pop(dialogContext, controller.text);
               } else {
                 _showMessage(context, 'Incorrect password. Try again.');
               }
@@ -2362,8 +2510,8 @@ Future<bool> _askForPassword(
 
   await Future<void>.delayed(const Duration(milliseconds: 300));
 
-  controller.dispose();
-  return result == true;
+  controller.clear();controller.dispose();
+  return result;
 }
 
 // -----------------------------------------------------------------------------
@@ -2612,7 +2760,7 @@ Widget _attachmentList(
             const Icon(Icons.attach_file, color: staffBlue, size: 19),
             const SizedBox(width: 8),
             Expanded(
-              child: Text(
+              child: InkWell(onTap: file is _RemoteFile ? () async { try { await EduTrackApi.instance.downloadAttachment(file.attachmentId); } catch(e) { debugPrint('Attachment download failed: $e'); } } : null, child: Text(
                 file.name,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
@@ -2621,7 +2769,7 @@ Widget _attachmentList(
                   fontWeight: FontWeight.w600,
                   fontSize: 12,
                 ),
-              ),
+              )),
             ),
             if (onRemove != null)
               IconButton(
@@ -2640,7 +2788,224 @@ Widget _attachmentList(
 // DATA MODELS
 // -----------------------------------------------------------------------------
 
+List<Map<String,dynamic>> _maps(dynamic value) => value is List ? value.map((r)=>Map<String,dynamic>.from(r as Map)).toList() : [];
+String _str(Map<String,dynamic> row, String key) => row[key]?.toString() ?? '';
+DateTime _dateValue(dynamic date) => DateTime.tryParse(date?.toString() ?? '')?.toLocal() ?? DateTime.now();
+String _dayValue(DateTime d) => '${d.year}-${d.month.toString().padLeft(2,'0')}-${d.day.toString().padLeft(2,'0')}';
+Future<List<PlatformFile>> _readAttachments(String type,String id) async {
+  final response=await EduTrackApi.instance.request('files.list',payload:{'entityType':type,'entityId':id});
+  return _remoteFiles(response['files']);
+}
+List<PlatformFile> _remoteFiles(dynamic raw) => _maps(raw).map((r)=>_RemoteFile(_str(r,r'$id'),_str(r,'file_name'),(r['file_size'] as num?)?.toInt() ?? 0)).toList();
+final class _RemoteFile extends PlatformFile {
+  final String attachmentId;
+  @override final String name;
+  final int size;
+  _RemoteFile(this.attachmentId,this.name,this.size);
+  @override Uri get uri => Uri(scheme:'edutrack', path:attachmentId);
+  @override Never get xFile => throw UnsupportedError('Use secure attachment download.');
+  @override int lengthSync() => size;
+  @override Future<int?> length() async => size;
+  @override Future<Uint8List> readAsBytes() async {
+    final data = await EduTrackApi.instance.request('files.download',payload:{'attachmentId':attachmentId});
+    return base64Decode(data['base64'].toString());
+  }
+  @override Stream<Uint8List> readAsByteStream() async* { yield await readAsBytes(); }
+}
+_StaffClass _classFor(List<_StaffClass> classes, String? name) => classes.firstWhere((c)=>c.name == name, orElse:()=>throw Exception('Choose an assigned class.'));
+Future<void> _downloadAttendance(BuildContext context,_StaffClass cls) async {
+  try{
+    final result=await EduTrackApi.instance.request('staff.attendance.export',payload:{'classId':cls.id});
+    final bytes=buildAttendanceExcel(result);
+    final filename='attendance-'+cls.name.replaceAll(RegExp(r'[^A-Za-z0-9_-]'),'_')+'.xlsx';
+    final path=await FilePicker.saveFile(dialogTitle:'Save Attendance',fileName:filename,type:FileType.custom,allowedExtensions:['xlsx'],bytes:bytes);
+    if(context.mounted && path!=null)_showMessage(context,'Attendance sheet saved.');
+  }catch(e){if(context.mounted)_showMessage(context,'Attendance export failed: $e');}
+}
+
+typedef _StaffClassCatalogChoice = ({String id,String name,bool remove});
+
+String _catalogDepartmentKey(Map<String,dynamic> row) =>
+    _str(row,'departmentCode').trim().isNotEmpty?_str(row,'departmentCode').trim():_str(row,'departmentName').trim();
+String _catalogDepartmentLabel(Map<String,dynamic> row) {
+  final code=_catalogDepartmentKey(row),name=_str(row,'departmentName');
+  return name.isNotEmpty&&name!=code?'$name ($code)':code;
+}
+String _catalogYear(Map<String,dynamic> row) =>
+    _str(row,'academicYear').isNotEmpty?_str(row,'academicYear'):'Year not listed';
+String _catalogBatchKey(Map<String,dynamic> row) =>
+    _str(row,'batchId').isNotEmpty?'batch:${_str(row,'batchId')}':'existing:${_catalogYear(row)}';
+String _catalogBatchLabel(Map<String,dynamic> row) {
+  if(_str(row,'batchId').isEmpty)return 'Existing classes · ${_catalogYear(row)}';
+  return _str(row,'batchLabel').isNotEmpty?_str(row,'batchLabel'):_catalogYear(row);
+}
+Map<String,List<Map<String,dynamic>>> _groupCatalog(List<Map<String,dynamic>> rows,String Function(Map<String,dynamic>) key) {
+  final groups=<String,List<Map<String,dynamic>>>{};
+  for(final row in rows){
+    final id=key(row);
+    if(id.isNotEmpty && _str(row,'id').isNotEmpty) (groups[id]??=[]).add(row);
+  }
+  return groups;
+}
+String _selectedCount(List<Map<String,dynamic>> rows) {
+  final count=rows.where((row)=>row['selected']==true).length;
+  return count>0?' ($count added)':'';
+}
+
+Future<_StaffClassCatalogChoice?> _classToAdd(BuildContext context,{bool allowRemove=false}) async {
+  final data=await EduTrackApi.instance.request('staff.classes.catalog');
+  if(!context.mounted)return null;
+  var rows=_maps(data['classes']);
+  String? department,batch;
+  var loading=false;
+  String error='';
+  return showDialog<_StaffClassCatalogChoice>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,update){
+    final departments=_groupCatalog(rows,_catalogDepartmentKey);
+    final departmentRows=departments[department]??[];
+    final batches=_groupCatalog(departmentRows,_catalogBatchKey);
+    final classRows=batches[batch]??[];
+    final departmentKeys=departments.keys.toList()..sort((a,b)=>_catalogDepartmentLabel(departments[a]!.first).compareTo(_catalogDepartmentLabel(departments[b]!.first)));
+    String batchLabel(String key) {
+      final label=_catalogBatchLabel(batches[key]!.first);
+      final duplicates=batches.values.where((items)=>_catalogBatchLabel(items.first)==label).length;
+      return duplicates>1?'$label · ${key.length>8?key.substring(key.length-8):key}':label;
+    }
+    final batchKeys=batches.keys.toList()..sort((a,b)=>batchLabel(a).compareTo(batchLabel(b)));
+    Future<void> refreshCatalog() async {
+      if(loading)return;
+      update((){loading=true;error='';});
+      try{
+        final refreshed=await EduTrackApi.instance.request('staff.classes.catalog');
+        if(!ctx.mounted)return;
+        update((){
+          rows=_maps(refreshed['classes']);
+          final updatedDepartments=_groupCatalog(rows,_catalogDepartmentKey);
+          if(!updatedDepartments.containsKey(department)){department=null;batch=null;}
+          else if(!_groupCatalog(updatedDepartments[department]!,_catalogBatchKey).containsKey(batch)){batch=null;}
+        });
+      }catch(e){if(ctx.mounted)update(()=>error='Could not refresh classes: $e');}
+      finally{if(ctx.mounted)update(()=>loading=false);}
+    }
+    return AlertDialog(
+      title:const Text('Add Class'),
+      content:SizedBox(width:420,height:400,child:Column(mainAxisSize:MainAxisSize.min,children:[
+        const Text('Select a department, then a batch, then a class.'),
+        InputDecorator(decoration:const InputDecoration(labelText:'Department'),child:DropdownButtonHideUnderline(
+          child:DropdownButton<String>(isExpanded:true,key:const Key('staff-catalog-department'),
+            hint:const Text('Select Department'),value:departments.containsKey(department)?department:null,
+            items:[for(final key in departmentKeys)DropdownMenuItem(value:key,child:Text(_catalogDepartmentLabel(departments[key]!.first)+_selectedCount(departments[key]!),maxLines:1,overflow:TextOverflow.ellipsis))],
+            onChanged:loading?null:(value)=>update((){department=value;batch=null;}),
+          ),
+        )),
+        InputDecorator(decoration:const InputDecoration(labelText:'Batch'),child:DropdownButtonHideUnderline(
+          child:DropdownButton<String>(isExpanded:true,key:const Key('staff-catalog-batch'),
+            hint:const Text('Select Batch'),value:batches.containsKey(batch)?batch:null,
+            items:[for(final key in batchKeys)DropdownMenuItem(value:key,child:Text(batchLabel(key)+_selectedCount(batches[key]!),maxLines:1,overflow:TextOverflow.ellipsis))],
+            onChanged:loading||department==null?null:(value)=>update(()=>batch=value),
+          ),
+        )),
+        if(error.isNotEmpty)Text(error,style:const TextStyle(color:Colors.red)),
+        Expanded(child:ListView(children:[
+          if(loading)const Center(child:CircularProgressIndicator()),
+          if(rows.isEmpty&&!loading)const Text('No active admin-created classes found. Ask Admin to create a class in a batch, then refresh.'),
+          if(rows.isNotEmpty&&batch==null&&!loading)const Padding(padding:EdgeInsets.symmetric(vertical:12),child:Text('Choose a department and batch to view available classes.')),
+          if(!loading) for(final row in classRows)
+            ListTile(title:Text(_str(row,'className')),subtitle:Text(_str(row,'classCode')+(row['selected']==true?' · Added to My Classes':'')),
+              trailing:TextButton(
+                onPressed:row['selected']==true&&!allowRemove?null:()=>Navigator.pop(ctx,(id:_str(row,'id'),name:_str(row,'className'),remove:row['selected']==true)),
+                child:Text(row['selected']==true?(allowRemove?'Remove':'Added'):'Add'),
+              ),
+              enabled:row['selected']!=true||allowRemove,
+              onTap:row['selected']==true&&!allowRemove?null:()=>Navigator.pop(ctx,(id:_str(row,'id'),name:_str(row,'className'),remove:row['selected']==true)),
+            ),
+        ])),
+      ])),
+      actions:[
+        TextButton(onPressed:loading?null:refreshCatalog,child:const Text('Refresh Classes')),
+        TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cancel')),
+      ],
+    );
+  }));
+}
+
+Future<String?> _chooseAttendanceSubject(BuildContext context,_StaffClass cls,Future<void> Function() refresh) async {
+  try{
+    final result=await EduTrackApi.instance.request('staff.subjects.catalog',payload:{'classId':cls.id});
+    if(!context.mounted)return null;
+    final rows=_maps(result['subjects']);
+    String query='';
+    final choice=await showDialog<String>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,update){
+      final term=query.trim();
+      final filtered=rows.where((r)=>(_str(r,'name')+' '+_str(r,'code')).toLowerCase().contains(term.toLowerCase())).toList();
+      void addSubject()=>Navigator.pop(ctx,'__create__');
+      return AlertDialog(
+        title:const Text('Choose subject'),
+        content:SizedBox(width:420,height:320,child:Column(mainAxisSize:MainAxisSize.min,children:[
+          TextField(decoration:const InputDecoration(labelText:'Search subjects'),onChanged:(v)=>update(()=>query=v)),
+          const SizedBox(height:8),
+          SizedBox(width:double.infinity,child:FilledButton.icon(
+            onPressed:addSubject,icon:const Icon(Icons.add),label:const Text('Add Subject'),
+            style:FilledButton.styleFrom(backgroundColor:staffBlue),
+          )),
+          Expanded(child:ListView(children:[
+            if(filtered.isEmpty) ...[
+              const Padding(padding:EdgeInsets.symmetric(vertical:8),child:Text('No matching subject found.')),
+              if(term.isNotEmpty) TextButton.icon(onPressed:addSubject,icon:const Icon(Icons.add),
+                label:Text('Add “$term”',maxLines:2,overflow:TextOverflow.ellipsis)),
+            ],
+            for(final row in filtered)
+              ListTile(title:Text(_str(row,'name')),subtitle:Text(_str(row,'code')),trailing:row['selected']==true?const Icon(Icons.check,color:staffBlue):null,
+                onTap:()=>Navigator.pop(ctx,_str(row,'id'))),
+          ])),
+        ])),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cancel'))],
+      );
+    }));
+    if(choice==null || !context.mounted)return null;
+    if(choice=='__create__'){
+      final name=TextEditingController(text:query.trim()),code=TextEditingController();
+      final route=DialogRoute<Map<String,String>>(context:context,builder:(ctx)=>AlertDialog(
+        title:const Text('Add Subject'),content:Column(mainAxisSize:MainAxisSize.min,children:[
+          TextField(controller:name,maxLength:120,decoration:const InputDecoration(labelText:'Subject Name')),
+          TextField(controller:code,maxLength:30,decoration:const InputDecoration(labelText:'Subject Code')),
+        ]),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cancel')),
+          FilledButton(onPressed:(){if(name.text.trim().isNotEmpty && code.text.trim().isNotEmpty)Navigator.pop(ctx,{'subjectName':name.text.trim(),'subjectCode':code.text.trim()});},child:const Text('Create Subject'))],
+      ));
+      final input=await Navigator.of(context).push(route);
+      await route.completed;
+      name.dispose();code.dispose();
+      if(input==null || !context.mounted)return null;
+      final created=await EduTrackApi.instance.request('staff.subjects.create',payload:{'classId':cls.id,...input});
+      await refresh();
+      final row=created['subject'];
+      if(row is Map){
+        final id=row['id']??row[r'$id'];
+        if(id!=null)return id.toString();
+      }
+      final subjectId=created['subjectId'];
+      if(subjectId!=null)return subjectId.toString();
+      throw Exception('Created subject response did not include an ID.');
+    }
+    await EduTrackApi.instance.request('staff.subjects.select',payload:{'classId':cls.id,'subjectId':choice});
+    await refresh();
+    return choice;
+  }catch(e){if(context.mounted)_showMessage(context,'Could not select subject: $e');return null;}
+}
+
+Future<String?> _chooseSubject(BuildContext context, _StaffClass cls) async {
+  if (cls.subjectIds.isEmpty) { _showMessage(context,'No subject has been assigned to this class.'); return null; }
+  if (cls.subjectIds.length == 1) return cls.subjectIds.values.single;
+  return showDialog<String>(context:context,builder:(ctx)=>AlertDialog(
+    title:const Text('Choose subject'),
+    content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+      for(final entry in cls.subjectIds.entries) ListTile(title:Text(entry.key),onTap:()=>Navigator.pop(ctx,entry.value)),
+    ])),
+    actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cancel'))],
+  ));
+}
+
 class _StaffClass {
+  final String id;
+  final Map<String,String> subjectIds;
   final String name;
   final String department;
   final String batch;
@@ -2648,6 +3013,7 @@ class _StaffClass {
   final List<_Student> students;
 
   _StaffClass({
+    this.id = '', this.subjectIds = const {},
     required this.name,
     required this.department,
     required this.batch,
@@ -2657,6 +3023,7 @@ class _StaffClass {
 }
 
 class _Student {
+  final String id;
   final String name;
   final String rollNumber;
   final String email;
@@ -2668,11 +3035,12 @@ class _Student {
     this.rollNumber,
     this.email,
     this.phone, [
-    this.parentPhone = '',
+    this.parentPhone = '', this.id = '',
   ]);
 }
 
 class _Assignment {
+  final String id;
   final String title;
   final String description;
   final String className;
@@ -2681,6 +3049,7 @@ class _Assignment {
   final List<PlatformFile> attachments;
 
   _Assignment({
+    this.id = '',
     required this.title,
     required this.description,
     required this.className,
@@ -2691,6 +3060,7 @@ class _Assignment {
 }
 
 class _Notice {
+  final String id;
   final String title;
   final String description;
   final String className;
@@ -2698,6 +3068,7 @@ class _Notice {
   final List<PlatformFile> attachments;
 
   _Notice({
+    this.id = '',
     required this.title,
     required this.description,
     required this.className,
@@ -2707,11 +3078,13 @@ class _Notice {
 }
 
 class _Material {
+  final String id;
   final String title;
   final String className;
   final List<PlatformFile> attachments;
 
   _Material({
+    this.id = '',
     required this.title,
     required this.className,
     this.attachments = const [],
@@ -2719,10 +3092,11 @@ class _Material {
 }
 
 class _StaffNotification {
+  final String id;
   final String message;
   final DateTime createdAt;
 
-  _StaffNotification(this.message, this.createdAt);
+  _StaffNotification(this.message, this.createdAt, [this.id = '']);
 }
 
 class _AttendanceRecord {

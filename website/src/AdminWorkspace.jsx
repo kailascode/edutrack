@@ -1,22 +1,22 @@
+import { execute, changeEduTrackPassword, preparePrivateAttachments, attachPrivateFiles, downloadPrivateAttachment } from "./appwriteClient";
+import ComplaintBox from "./ComplaintBox.jsx";
+import { deleteAcademicAccounts } from "./accountDeletion";
+import { saveStudentProfile, studentIdentityChanged, identityCredentialNotice } from "./studentIdentity";
+import { saveStaffProfile, staffIdentityChanged } from "./staffIdentity";
+import { batchLabel, batchSavePayload, importRowsForClass, batchSelectionKey, resolveSelectedBatch, saveClassInBatch } from "./adminBatchHierarchy";
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import * as XLSX from "xlsx";
+import { useEffect, useRef, useState } from "react";
+import { readStudentWorkbook, resolveExcelImportScope } from "./studentExcelImport";
 import {
   GraduationCap, Users, UserRound, Building2, Megaphone,
   Bell, LogOut, Plus, Search, Edit, Trash2, X, Save,
   Lock, Eye, EyeOff, Paperclip, ArrowLeft, School,
   KeyRound, Check, ChevronRight, FileSpreadsheet,
-  Upload, AlertCircle
+  Upload, AlertCircle, Settings, EllipsisVertical, MessageSquare
 } from "lucide-react";
 import "./App.css";
 
-function makeTemporaryPassword(length = 12) {
-  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789@#$";
-  return Array.from(
-    { length },
-    () => chars[Math.floor(Math.random() * chars.length)]
-  ).join("");
-}
+
 
 function normalizeBatch(value) {
   if (!value) return "";
@@ -34,46 +34,6 @@ function normalizeBatch(value) {
   }
 
   return text;
-}
-
-function normalizeHeader(value) {
-  return String(value || "")
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9]/g, "");
-}
-
-function getCell(row, aliases) {
-  const normalized = {};
-
-  Object.entries(row).forEach(([key, value]) => {
-    normalized[normalizeHeader(key)] = value;
-  });
-
-  for (const alias of aliases) {
-    const key = normalizeHeader(alias);
-
-    if (
-      normalized[key] !== undefined &&
-      normalized[key] !== null &&
-      String(normalized[key]).trim() !== ""
-    ) {
-      return String(normalized[key]).trim();
-    }
-  }
-
-  return "";
-}
-
-function matchDepartment(value, departments) {
-  const search = String(value || "").trim().toLowerCase();
-
-  if (!search) return null;
-
-  return departments.find(department =>
-    String(department.code || "").trim().toLowerCase() === search ||
-    String(department.name || "").trim().toLowerCase() === search
-  ) || null;
 }
 
 function AdminHeader({ userId, onSignOut }) {
@@ -106,7 +66,8 @@ function AdminModal({
   fields,
   initial = {},
   onClose,
-  onSave
+  onSave,
+  busy = false
 }) {
   const [values, setValues] = useState(initial);
 
@@ -116,7 +77,7 @@ function AdminModal({
 
   function submit(e) {
     e.preventDefault();
-    onSave(values);
+    if (!busy) onSave(values);
   }
 
   return (
@@ -156,6 +117,7 @@ function AdminModal({
                 <input
                   required={field.required !== false}
                   type={field.type || "text"}
+                  autoComplete={field.autoComplete}
                   value={values[field.key] || ""}
                   placeholder={field.placeholder || field.label}
                   onChange={e => update(field.key, e.target.value)}
@@ -174,7 +136,7 @@ function AdminModal({
             Cancel
           </button>
 
-          <button className="primary" type="submit">
+          <button className="primary" type="submit" disabled={busy}>
             <Save size={17} /> Save
           </button>
         </div>
@@ -183,9 +145,10 @@ function AdminModal({
   );
 }
 
-function AdminPasswordConfirm({ count, onCancel, onConfirm }) {
+function AdminPasswordConfirm({ count, onCancel, onConfirm, serverVerified = false, busy = false, cascadeStudent = false, staffRemoval = false, activityDismiss = false }) {
   const [password, setPassword] = useState("");
   const [show, setShow] = useState(false);
+  const [cascadeConfirmed, setCascadeConfirmed] = useState(false);
 
   return (
     <div className="modal-backdrop">
@@ -193,11 +156,11 @@ function AdminPasswordConfirm({ count, onCancel, onConfirm }) {
         className="modal-card"
         onSubmit={e => {
           e.preventDefault();
-          if (password.trim()) onConfirm(password);
+          if (!busy && password.trim() && (!(cascadeStudent || staffRemoval) || cascadeConfirmed)) onConfirm(password, cascadeConfirmed);
         }}
       >
         <div className="modal-header">
-          <h2>Confirm Deletion</h2>
+          <h2>{activityDismiss ? "Confirm Notification Removal" : "Confirm Deletion"}</h2>
 
           <button
             type="button"
@@ -209,8 +172,30 @@ function AdminPasswordConfirm({ count, onCancel, onConfirm }) {
         </div>
 
         <p className="muted">
-          Enter your current Admin password to confirm deletion of {count} item(s).
+          {activityDismiss ? `Enter your current Admin password to remove ${count} notification(s) from your view.` : `Enter your current Admin password to confirm deletion of ${count} item(s).`}
         </p>
+
+        {cascadeStudent && (
+          <div role="alert" style={{ padding: 12, marginBottom: 14, borderRadius: 8, background: "#fff1f0", color: "#9b1c1c" }}>
+            <strong>This action is permanent and cannot be undone.</strong>
+            <p>Deleting the selected student account(s) also permanently deletes their attendance, assignment submissions and associated academic files. The student will no longer be able to sign in. Audit records are retained.</p>
+            <label style={{ display: "flex", flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
+              <input type="checkbox" checked={cascadeConfirmed} onChange={e => setCascadeConfirmed(e.target.checked)} disabled={busy} style={{ width: "auto", flexShrink: 0 }} />
+              <span>I understand and authorize permanent deletion of the selected student records and linked data.</span>
+            </label>
+          </div>
+        )}
+
+        {staffRemoval && (
+          <div role="alert" style={{ padding: 12, marginBottom: 14, borderRadius: 8, background: "#fff1f0", color: "#9b1c1c" }}>
+            <strong>This action is permanent and cannot be undone.</strong>
+            <p>The selected staff member(s) will permanently lose account access and their personal profile will be removed. Student attendance, assignments, submissions and other academic records are retained, with any required historical staff reference anonymized.</p>
+            <label style={{ display: "flex", flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
+              <input type="checkbox" checked={cascadeConfirmed} onChange={e => setCascadeConfirmed(e.target.checked)} disabled={busy} style={{ width: "auto", flexShrink: 0 }} />
+              <span>I understand and authorize permanent removal of these staff accounts and personal profiles.</span>
+            </label>
+          </div>
+        )}
 
         <label>Admin Password</label>
 
@@ -234,7 +219,7 @@ function AdminPasswordConfirm({ count, onCancel, onConfirm }) {
         </div>
 
         <p className="muted small-text">
-          Frontend preview only. Real password verification must be handled by your authentication backend.
+          {activityDismiss ? "Your current password is verified by the server. This hides notifications from your view only; security audit records are retained." : serverVerified ? "Your current password is verified by the server before deleting registered accounts." : "Frontend preview only. Real password verification must be handled by your authentication backend."}
         </p>
 
         <div className="modal-actions">
@@ -246,9 +231,54 @@ function AdminPasswordConfirm({ count, onCancel, onConfirm }) {
             Cancel
           </button>
 
-          <button type="submit" className="danger-button">
-            <Trash2 size={16} /> Confirm Delete
+          <button type="submit" className="danger-button" disabled={busy || ((cascadeStudent || staffRemoval) && !cascadeConfirmed)}>
+            <Trash2 size={16} /> {busy ? "Deleting..." : "Confirm Delete"}
           </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+function AcademicIdentityConfirm({ role = "student", values, onCancel, onConfirm, busy }) {
+  const staff = role === "staff";
+  const label = staff ? "Staff" : "Student";
+  const [password, setPassword] = useState("");
+  const [show, setShow] = useState(false);
+
+  return (
+    <div className="modal-backdrop">
+      <form className="modal-card" onSubmit={event => {
+        event.preventDefault();
+        if (!busy && password.trim()) onConfirm(password);
+      }}>
+        <div className="modal-header">
+          <h2>Confirm {label} Account Update</h2>
+          <button type="button" className="icon-button" disabled={busy} onClick={onCancel}><X /></button>
+        </div>
+        <p>Changing the {role} login ID or email also updates their sign-in account. If the initial password is still untouched, it will be updated to match the new Login ID. An existing personal password remains unchanged. If recovery is required, you will be notified. They must sign in again.</p>
+        <div style={{ padding: 12, background: "#f2f4fc", borderRadius: 8, marginBottom: 12 }}>
+          <p><strong>New {label} ID:</strong> {staff ? values.staffId : values.roll}</p>
+          <p style={{ marginBottom: 0 }}><strong>New Email:</strong> {values.email}</p>
+        </div>
+        <label htmlFor={role + "-identity-admin-password"}>Current Admin Password</label>
+        <div className="password-field">
+          <input
+            id={role + "-identity-admin-password"}
+            type={show ? "text" : "password"}
+            autoComplete="current-password"
+            value={password}
+            onChange={event => setPassword(event.target.value)}
+            autoFocus
+            required
+            disabled={busy}
+            placeholder="Enter current Admin password"
+          />
+          <button type="button" className="icon-button" onClick={() => setShow(value => !value)}>{show ? <EyeOff size={18}/> : <Eye size={18}/>}</button>
+        </div>
+        <div className="modal-actions">
+          <button type="button" className="secondary" onClick={onCancel} disabled={busy}>Cancel</button>
+          <button className="primary" type="submit" disabled={busy || !password.trim()}><Save size={16}/>{busy ? "Saving..." : "Confirm Account Update"}</button>
         </div>
       </form>
     </div>
@@ -257,11 +287,110 @@ function AdminPasswordConfirm({ count, onCancel, onConfirm }) {
 
 /* Excel student import */
 
-function ExcelStudentImport({
+export function AdminHomeImportTile({ onOpen }) {
+  return <button className="student-tile" onClick={onOpen}>
+    <div className="module-icon"><FileSpreadsheet size={27}/></div>
+    <strong>Import Students from Excel</strong>
+    <span>Choose a department, batch and class to import students</span>
+  </button>;
+}
+
+export function ExcelImportScopePicker({
+  departments, departmentStatus, departmentError, batchCatalog, classCatalog,
+  departmentId, batchId, classId, onDepartment, onBatch, onClass,
+  onRetryDepartments, onRetryBatches, onRetryClasses, onClose, onContinue
+}) {
+  const activeDepartments = departments.filter(row => row.is_active === true);
+  const batches = batchCatalog.departmentId === departmentId ? batchCatalog.batches.filter(row =>
+    row.id && row.departmentId === departmentId && row.isActive === true && !row.legacy
+  ) : [];
+  const classes = classCatalog.batchId === batchId ? classCatalog.classes.filter(row =>
+    row.id && row.batchId === batchId && row.departmentId === departmentId && row.isActive === true && !row.legacy
+  ) : [];
+  const scope = resolveExcelImportScope(activeDepartments, batches, classes, departmentId, batchId, classId);
+
+  return <div className="modal-backdrop"><div className="modal-card">
+    <div className="modal-header"><div><h2>Import Students from Excel</h2><p className="muted">Choose the exact class that should receive these student accounts.</p></div>
+      <button className="icon-button" onClick={onClose}><X/></button>
+    </div>
+    <div className="form-grid">
+      <label>Department<select value={departmentId} onChange={event=>onDepartment(event.target.value)} disabled={departmentStatus !== "ready"}>
+        <option value="">Select Department</option>
+        {activeDepartments.map(row=><option key={row.id} value={row.id}>{row.name} ({row.code})</option>)}
+      </select></label>
+      {departmentStatus === "loading" && <p role="status">Loading departments...</p>}
+      {departmentStatus === "error" && <p role="alert">{departmentError} <button className="secondary" onClick={onRetryDepartments}>Retry</button></p>}
+      {departmentStatus === "ready" && !activeDepartments.length && <p className="muted">No active departments. Cancel and add a department in Department Management, then return here.</p>}
+      <label>Batch<select value={batchId} onChange={event=>onBatch(event.target.value)} disabled={!departmentId || batchCatalog.departmentId !== departmentId || batchCatalog.status !== "ready"}>
+        <option value="">Select Batch</option>
+        {batches.map(row=><option key={row.id} value={row.id}>{batchLabel(row)}</option>)}
+      </select></label>
+      {departmentId && (batchCatalog.departmentId !== departmentId || batchCatalog.status === "loading") && <p role="status">Loading batches...</p>}
+      {departmentId && batchCatalog.departmentId === departmentId && batchCatalog.status === "error" && <p role="alert">{batchCatalog.error} <button className="secondary" onClick={onRetryBatches}>Retry</button></p>}
+      {departmentId && batchCatalog.departmentId === departmentId && batchCatalog.status === "ready" && !batches.length && <p className="muted">No active saved batches in this department. Cancel and add a batch and class first.</p>}
+      <label>Class<select value={classId} onChange={event=>onClass(event.target.value)} disabled={!batchId || classCatalog.batchId !== batchId || classCatalog.status !== "ready"}>
+        <option value="">Select Class</option>
+        {classes.map(row=><option key={row.id} value={row.id}>{row.className}</option>)}
+      </select></label>
+      {batchId && (classCatalog.batchId !== batchId || classCatalog.status === "loading") && <p role="status">Loading classes...</p>}
+      {batchId && classCatalog.batchId === batchId && classCatalog.status === "error" && <p role="alert">{classCatalog.error} <button className="secondary" onClick={onRetryClasses}>Retry</button></p>}
+      {batchId && classCatalog.batchId === batchId && classCatalog.status === "ready" && !classes.length && <p className="muted">No active admin-created classes in this batch. Cancel and add a class before importing.</p>}
+    </div>
+    <div className="modal-actions">
+      <button className="secondary" onClick={onClose}>Cancel</button>
+      <button className="primary" disabled={!scope} onClick={()=>{if(scope) onContinue(scope);}}>Continue <ChevronRight size={16}/></button>
+    </div>
+  </div></div>;
+}
+
+export function ExcelImportFlow({ departments, departmentStatus, departmentError, students, preselectedScope, busy, onClose, onImport, onRetryDepartments }) {
+  const [departmentId, setDepartmentId] = useState("");
+  const [batchId, setBatchId] = useState("");
+  const [classId, setClassId] = useState("");
+  const [scope, setScope] = useState(preselectedScope || null);
+  const [batchCatalog, setBatchCatalog] = useState({ departmentId: "", status: "loading", batches: [] });
+  const [classCatalog, setClassCatalog] = useState({ batchId: "", status: "loading", classes: [] });
+  const [batchRefresh, setBatchRefresh] = useState(0);
+  const [classRefresh, setClassRefresh] = useState(0);
+
+  useEffect(()=>{
+    if (!departmentId || scope) return;
+    let cancelled = false;
+    execute("admin.batches.list", { departmentId }, true)
+      .then(result=>{ if (!Array.isArray(result.batches)) throw new Error("Could not load batches."); if(!cancelled) setBatchCatalog({departmentId,status:"ready",batches:result.batches}); })
+      .catch(error=>{if(!cancelled) setBatchCatalog({departmentId,status:"error",batches:[],error:error.message});});
+    return ()=>{cancelled=true;};
+  }, [departmentId, batchRefresh, scope]);
+  useEffect(()=>{
+    if (!batchId || scope) return;
+    let cancelled = false;
+    execute("admin.batchClasses.list", { batchId }, true)
+      .then(result=>{if (!Array.isArray(result.classes)) throw new Error("Could not load classes."); if(!cancelled) setClassCatalog({batchId,status:"ready",classes:result.classes});})
+      .catch(error=>{if(!cancelled) setClassCatalog({batchId,status:"error",classes:[],error:error.message});});
+    return ()=>{cancelled=true;};
+  }, [batchId, classRefresh, scope]);
+
+  if (scope) return <ExcelStudentImport departments={departments} students={students} classScope={scope}
+    busy={busy} onImport={onImport} onClose={onClose} onChangeScope={preselectedScope ? undefined : ()=>setScope(null)}/>;
+
+  return <ExcelImportScopePicker departments={departments} departmentStatus={departmentStatus} departmentError={departmentError}
+    batchCatalog={batchCatalog} classCatalog={classCatalog} departmentId={departmentId} batchId={batchId} classId={classId}
+    onDepartment={id=>{setDepartmentId(id);setBatchId("");setClassId("");setBatchCatalog({departmentId:id,status:"loading",batches:[]});}}
+    onBatch={id=>{setBatchId(id);setClassId("");setClassCatalog({batchId:id,status:"loading",classes:[]});}}
+    onClass={setClassId} onContinue={setScope} onClose={onClose}
+    onRetryDepartments={onRetryDepartments}
+    onRetryBatches={()=>{setBatchCatalog({departmentId,status:"loading",batches:[]});setBatchRefresh(value=>value+1);}}
+    onRetryClasses={()=>{setClassCatalog({batchId,status:"loading",classes:[]});setClassRefresh(value=>value+1);}}/>;
+}
+
+export function ExcelStudentImport({
   departments,
   students,
+  classScope,
   onClose,
-  onImport
+  onImport,
+  onChangeScope,
+  busy = false
 }) {
   const [fileName, setFileName] = useState("");
   const [rows, setRows] = useState([]);
@@ -270,7 +399,7 @@ function ExcelStudentImport({
   const [sheetName, setSheetName] = useState("");
 
   async function readFile(file) {
-    if (!file) return;
+    if (!file || busy) return;
 
     setError("");
     setRows([]);
@@ -285,153 +414,9 @@ function ExcelStudentImport({
       }
 
       const buffer = await file.arrayBuffer();
-      const workbook = XLSX.read(buffer, { type: "array" });
-      const firstSheet = workbook.SheetNames[0];
-
-      if (!firstSheet) {
-        throw new Error("The selected Excel file does not contain a worksheet.");
-      }
-
-      setSheetName(firstSheet);
-
-      const worksheet = workbook.Sheets[firstSheet];
-
-      const data = XLSX.utils.sheet_to_json(worksheet, {
-        defval: "",
-        raw: false
-      });
-
-      if (!data.length) {
-        throw new Error("No student records were found in the first worksheet.");
-      }
-
-      const existingIds = new Set(
-        students.map(student =>
-          String(student.roll || "").trim().toLowerCase()
-        )
-      );
-
-      const uploadedIds = new Map();
-
-      data.forEach(record => {
-        const roll = getCell(record, [
-          "Student ID",
-          "Student Id",
-          "Roll Number",
-          "Roll No",
-          "Roll",
-          "University ID",
-          "Admission Number"
-        ]).toLowerCase();
-
-        if (roll) {
-          uploadedIds.set(roll, (uploadedIds.get(roll) || 0) + 1);
-        }
-      });
-
-      const processed = data.map((record, index) => {
-        const name = getCell(record, [
-          "Student Name",
-          "Name",
-          "Full Name"
-        ]);
-
-        const roll = getCell(record, [
-          "Student ID",
-          "Student Id",
-          "Roll Number",
-          "Roll No",
-          "Roll",
-          "University ID",
-          "Admission Number"
-        ]);
-
-        const email = getCell(record, [
-          "Email",
-          "Email Address",
-          "Student Email"
-        ]);
-
-        const phone = getCell(record, [
-          "Phone",
-          "Phone Number",
-          "Mobile",
-          "Mobile Number",
-          "Contact Number"
-        ]);
-
-        const parentPhone = getCell(record, [
-          "Parent Phone",
-          "Parent Mobile",
-          "Guardian Phone",
-          "Parent Contact"
-        ]);
-
-        const departmentValue = getCell(record, [
-          "Department Code",
-          "Department",
-          "Department Name",
-          "Dept",
-          "Dept Code"
-        ]);
-
-        const batchValue = getCell(record, [
-          "Batch",
-          "Admission Batch",
-          "Admission Year",
-          "Joining Year",
-          "Academic Batch"
-        ]);
-
-        const department = matchDepartment(
-          departmentValue,
-          departments
-        );
-
-        const batch = normalizeBatch(batchValue);
-        const errors = [];
-
-        if (!name) errors.push("Missing student name");
-        if (!roll) errors.push("Missing Student ID");
-        if (!email) errors.push("Missing email");
-        if (!phone) errors.push("Missing phone number");
-
-        if (!departmentValue) {
-          errors.push("Missing department");
-        } else if (!department) {
-          errors.push(`Unknown department: ${departmentValue}`);
-        }
-
-        if (!batch) {
-          errors.push("Missing admission batch");
-        }
-
-        const normalizedRoll = roll.toLowerCase();
-
-        const duplicate = Boolean(
-          normalizedRoll &&
-          (
-            existingIds.has(normalizedRoll) ||
-            uploadedIds.get(normalizedRoll) > 1
-          )
-        );
-
-        return {
-          rowNumber: index + 2,
-          name,
-          roll,
-          email,
-          phone,
-          parentPhone,
-          department: department?.code || "",
-          departmentName: department?.name || departmentValue,
-          batch,
-          errors,
-          duplicate
-        };
-      });
-
-      setRows(processed);
+      const parsed = readStudentWorkbook(buffer, classScope, departments, students);
+      setSheetName(parsed.sheetName);
+      setRows(parsed.rows);
     } catch (err) {
       setError(err.message || "Unable to read this Excel file.");
     } finally {
@@ -452,10 +437,9 @@ function ExcelStudentImport({
   );
 
   function confirmImport() {
-    if (!validRows.length) return;
+    if (!validRows.length || busy) return;
 
-    onImport(validRows);
-    onClose();
+    onImport(validRows, classScope);
   }
 
   return (
@@ -468,12 +452,14 @@ function ExcelStudentImport({
           <div>
             <h2>Import Students from Excel</h2>
             <p className="muted">
-              Upload a spreadsheet to automatically organize students by department and batch.
+              Import students into the selected class only: {classScope.className} · {classScope.batchLabel}.
             </p>
+            {onChangeScope && <button className="secondary" disabled={busy || loading} onClick={onChangeScope}>Change class</button>}
           </div>
 
           <button
             className="icon-button"
+            disabled={busy}
             onClick={onClose}
           >
             <X />
@@ -494,7 +480,7 @@ function ExcelStudentImport({
           <h3>Upload Excel Spreadsheet</h3>
 
           <p className="muted small-text">
-            Supported formats: .xlsx and .xls
+            Supported formats: .xlsx and .xls. Format IDs and phone numbers as Text to preserve leading zeros.
           </p>
 
           <label
@@ -514,6 +500,7 @@ function ExcelStudentImport({
             <input
               type="file"
               accept=".xlsx,.xls"
+              disabled={busy || loading}
               hidden
               onChange={e => readFile(e.target.files?.[0])}
             />
@@ -571,7 +558,7 @@ function ExcelStudentImport({
           </div>
 
           <p className="muted small-text" style={{ marginTop: 12 }}>
-            Department must match an existing department name or code. Admission year 2024 becomes batch 2024-2028.
+            Department, admission year and class columns are optional; if present they must match the selected class. All imported records are assigned to this class.
           </p>
         </div>
 
@@ -712,7 +699,7 @@ function ExcelStudentImport({
 
           <button
             className="primary"
-            disabled={!validRows.length || loading}
+            disabled={!validRows.length || loading || busy}
             onClick={confirmImport}
           >
             <Check size={17} />
@@ -906,139 +893,120 @@ function AdminTable({
   );
 }
 
-/* Year selector */
-
-function YearPicker({ title, value, onChange }) {
-  const [startYear, setStartYear] = useState(2020);
-
-  const years = Array.from(
-    { length: 16 },
-    (_, index) => startYear + index
-  );
-
+// Legacy admission groups open their Classes page without mutating the batch.
+export function DepartmentCard({ department, onOpen, onEdit, onDelete }) {
   return (
-    <div className="panel" style={{ padding: 16 }}>
-      <div className="panel-header">
-        <strong>{title}: {value || "Choose year"}</strong>
-
-        <div style={{ display: "flex", gap: 8 }}>
-          <button
-            type="button"
-            className="secondary"
-            onClick={() => setStartYear(year => year - 16)}
-          >
-            ‹
-          </button>
-
-          <button
-            type="button"
-            className="secondary"
-            onClick={() => setStartYear(year => year + 16)}
-          >
-            ›
-          </button>
-        </div>
-      </div>
-
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
-          gap: 8
-        }}
-      >
-        {years.map(year => (
-          <button
-            key={year}
-            type="button"
-            className={Number(value) === year ? "primary" : "secondary"}
-            onClick={() => onChange(String(year))}
-            style={{ justifyContent: "center" }}
-          >
-            {year}
-          </button>
-        ))}
+    <div className="module-card">
+      <div className="module-icon"><Building2 size={26} /></div>
+      <button type="button" style={{textAlign:"left", background:"none", border:0, color:"inherit", padding:0, cursor:"pointer", width:"100%"}} onClick={() => onOpen(department)}>
+        <h3>{department.name}</h3>
+        <p>Department Code: {department.code}</p>
+        <p><strong>HOD:</strong> {department.hod || "Not assigned"}</p>
+        <span className="muted small-text">Open department <ChevronRight size={14}/></span>
+      </button>
+      <div role="group" aria-label={`Actions for ${department.name}`} style={{display:"flex",flexWrap:"wrap",gap:8,marginTop:12}}>
+        <button type="button" className="secondary" aria-label={`Edit department ${department.name}`} onClick={()=>onEdit(department)} style={{flex:"1 1 72px",padding:"8px",minHeight:44}}><Edit size={16}/> Edit</button>
+        <button type="button" className="danger-button" aria-label={`Delete department ${department.name}`} onClick={()=>onDelete(department)} style={{flex:"1 1 72px",padding:"8px",minHeight:44}}><Trash2 size={16}/> Delete</button>
       </div>
     </div>
   );
 }
 
-function CreateBatchModal({ onClose, onCreate }) {
-  const [admissionYear, setAdmissionYear] = useState("");
-  const [graduationYear, setGraduationYear] = useState("");
-
-  const valid =
-    admissionYear &&
-    graduationYear &&
-    Number(graduationYear) > Number(admissionYear);
-
-  return (
-    <div className="modal-backdrop">
-      <div className="modal-card" style={{ maxWidth: 620 }}>
-        <div className="modal-header">
-          <h2>Create New Batch</h2>
-
-          <button
-            className="icon-button"
-            onClick={onClose}
-          >
-            <X />
-          </button>
+export function AdminBatchCard({ batch, busy, onSetup, onOpen, onRemove }) {
+  return <div className="module-card">
+    <div style={{display:"flex", justifyContent:"space-between", alignItems:"flex-start", gap:8}}>
+      <div className="module-icon"><School size={26}/></div>
+      <details><summary className="icon-button" aria-label="Batch options" title="Batch options"><EllipsisVertical size={19}/></summary>
+        <div style={{display:"grid", gap:6}}>
+          <button className="secondary" disabled={busy} onClick={()=>onSetup({...batch, editing:true})}><Edit size={16}/> Edit Batch</button>
+          <button className="danger-button" disabled={busy} onClick={()=>onRemove(batch)}><Trash2 size={16}/> Delete Batch</button>
         </div>
-
-        <p className="muted">
-          Select the admission year and graduation year for this batch.
-        </p>
-
-        <YearPicker
-          title="Admission Year"
-          value={admissionYear}
-          onChange={setAdmissionYear}
-        />
-
-        <YearPicker
-          title="Graduation Year"
-          value={graduationYear}
-          onChange={setGraduationYear}
-        />
-
-        <div className="panel" style={{ marginTop: 12 }}>
-          <strong>Selected Batch</strong>
-
-          <h2 style={{ margin: "8px 0" }}>
-            {valid
-              ? `${admissionYear}–${graduationYear}`
-              : "Select both years"}
-          </h2>
-
-          {!valid && admissionYear && graduationYear && (
-            <p className="muted small-text">
-              Graduation year must be later than admission year.
-            </p>
-          )}
-        </div>
-
-        <div className="modal-actions">
-          <button className="secondary" onClick={onClose}>
-            Cancel
-          </button>
-
-          <button
-            className="primary"
-            disabled={!valid}
-            onClick={() => onCreate(`${admissionYear}-${graduationYear}`)}
-          >
-            <Check size={17} /> OK
-          </button>
-        </div>
-      </div>
+      </details>
     </div>
-  );
+    <h3>{batchLabel(batch)}</h3><p>{batch.studentCount} students</p>
+    {batch.legacy && <p className="muted small-text">No saved batch yet. Open Classes to manage its class sections.</p>}
+    {!batch.legacy && !batch.isActive && <p className="muted small-text">Inactive batch</p>}
+    <div className="modal-actions"><button className="secondary" disabled={busy || (!batch.legacy && (!batch.id || !batch.isActive))}
+      onClick={()=>onOpen(batchSelectionKey(batch))}>Classes <ChevronRight size={14}/></button></div>
+  </div>;
+}
+
+export function AdminBatchClassesPanel({ department, batch, catalogue, busy, onAdd, onRetry, onOpenClass, onEditClass, onRemoveClass, onLink, onBlocked = message => window.alert(message) }) {
+  const label = batchLabel(batch);
+  return <section className="panel">
+    <div className="panel-header"><div><h2>{department.code} · {label} Classes</h2><p className="muted">Add or edit class sections, then open a class to manage students.</p></div><button className="primary" disabled={busy} onClick={onAdd}><Plus size={17}/> Add Class</button></div>
+    {batch.legacy && <p className="muted">This admission cohort does not have a saved batch yet. Adding its first class will save the academic years and create the class. Existing student records will not be reassigned.</p>}
+    {batch.unassignedCount > 0 && <p className="muted">{batch.unassignedCount} students are not assigned to a class yet. Select a class to link them explicitly.</p>}
+    {catalogue.status === "loading" && <p role="status">Loading classes...</p>}
+    {catalogue.status === "error" && <p role="alert">{catalogue.error} <button className="secondary" onClick={onRetry}>Retry</button></p>}
+    {catalogue.status === "ready" && !catalogue.classes.length && <p className="muted">No classes yet. Add a class to get started.</p>}
+    <div className="module-grid">{catalogue.classes.map(row => <div className="module-card" key={row.id}>
+      <div style={{display:"flex", justifyContent:"space-between", alignItems:"flex-start", gap:8}}>
+        <div className="module-icon"><Users size={26}/></div>
+        <details>
+          <summary className="icon-button" aria-label="Class options" title="Class options"><EllipsisVertical size={19}/></summary>
+          <div style={{display:"grid", gap:6}}>
+            <button className="secondary" disabled={busy} onClick={()=>{
+              if (row.legacy) return onBlocked("This existing class is protected to preserve its academic records. It cannot be edited here.");
+              if (!row.isActive) return onBlocked("This class is inactive and cannot be edited.");
+              onEditClass(row);
+            }}><Edit size={16}/> Edit Class</button>
+            <button className="danger-button" disabled={busy} onClick={()=>{
+              if (row.legacy) return onBlocked("This existing class is protected to preserve its academic records. It cannot be removed here.");
+              if (!row.isActive) return onBlocked("This class is already inactive.");
+              if (row.studentCount > 0) return onBlocked("This class has linked students and cannot be removed. No records were changed.");
+              onRemoveClass(row);
+            }}><Trash2 size={16}/> Remove Class</button>
+          </div>
+        </details>
+      </div>
+      <h3>{row.className}</h3><p>{row.studentCount} students</p>
+      {row.legacy && <p className="muted small-text">Existing class preserved. Editing and removal are protected.</p>}
+      {!row.isActive && <p className="muted small-text">Inactive class</p>}
+      <div className="modal-actions"><button className="secondary" disabled={!row.isActive} onClick={()=>onOpenClass(row.id)}>Students <ChevronRight size={14}/></button></div>
+      {row.isActive && batch.unassignedCount > 0 && <button className="primary" disabled={busy} onClick={()=>onLink(row)}>Link {batch.unassignedCount} unassigned students</button>}
+    </div>)}</div>
+  </section>;
+}
+
+export function LegacyClassCreateModal({ batch, onClose, onCreate, busy }) {
+  const startYear = Number(batch.startYear || batch.admissionBatch);
+  const [values, setValues] = useState({ className: "", endYear: batch.endYear || startYear + 4 });
+  return <div className="modal-backdrop"><form className="modal-card" onSubmit={event=>{event.preventDefault(); if(!busy) onCreate(values);}}>
+    <div className="modal-header"><h2>Add Class</h2><button type="button" className="icon-button" disabled={busy} onClick={onClose}><X/></button></div>
+    <p className="muted">Saving this first class also registers the batch's academic years. It does not move existing students into this class.</p>
+    <div className="form-grid">
+      <label>Class Name<input required placeholder="CSE A" value={values.className} onChange={event=>setValues(old=>({...old,className:event.target.value}))}/></label>
+      <label>Academic Start Year<input type="number" readOnly value={startYear}/></label>
+      <label>Academic End Year<input type="number" required min={startYear+1} max="2199" value={values.endYear} onChange={event=>setValues(old=>({...old,endYear:event.target.value}))}/></label>
+    </div>
+    <div className="modal-actions"><button type="button" className="secondary" disabled={busy} onClick={onClose}>Cancel</button><button className="primary" disabled={busy}><Save size={17}/>{busy ? "Saving..." : "Save"}</button></div>
+  </form></div>;
+}
+
+export function CreateBatchModal({ initial, onClose, onCreate, busy }) {
+  const [values, setValues] = useState({
+    id: initial?.legacy ? undefined : initial?.id,
+    startYear: initial?.startYear || initial?.admissionBatch || "",
+    endYear: initial?.endYear || String(initial?.label || "").match(/-(\d{4})$/)?.[1] || (initial?.legacy && initial.admissionBatch ? Number(initial.admissionBatch) + 4 : "")
+  });
+  const update = (key, value) => setValues(old => ({ ...old, [key]: value }));
+  return <div className="modal-backdrop"><form className="modal-card" onSubmit={e => { e.preventDefault(); if (!busy) onCreate(values); }}>
+    <div className="modal-header"><h2>{values.id || initial?.editing || initial?.legacy ? "Edit Batch" : "Create New Batch"}</h2><button type="button" className="icon-button" disabled={busy} onClick={onClose}><X /></button></div>
+    <div className="form-grid">
+      <label>Academic Start Year<input required type="number" min="1900" max="2199" readOnly={Boolean(values.id || initial?.legacy)} value={values.startYear} onChange={e=>update("startYear",e.target.value)} /></label>
+      <label>Academic End Year<input required type="number" min="1901" max="2200" value={values.endYear} onChange={e=>update("endYear",e.target.value)} /></label>
+    </div>
+    <div className="modal-actions"><button type="button" className="secondary" disabled={busy} onClick={onClose}>Cancel</button><button className="primary" disabled={busy}><Save size={17}/>{busy ? "Saving..." : "Save"}</button></div>
+  </form></div>;
 }
 
 /* Notices */
 
 function AdminNotices({ notices, setNotices, addEvent }) {
+  const noticeSaving = useRef(false);
+  const [publishing, setPublishing] = useState(false);
+  const [noticeProgress,setNoticeProgress]=useState(null);
   const [showForm, setShowForm] = useState(false);
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -1053,40 +1021,42 @@ function AdminNotices({ notices, setNotices, addEvent }) {
       .includes(search.toLowerCase())
   );
 
-  function publish(e) {
+  async function publish(e) {
     e.preventDefault();
+    if (noticeSaving.current) return;
+    if (!title.trim() || !description.trim()) {
+      alert("Enter both the notice title and details.");
+      return;
+    }
 
-    const notice = {
-      id: Date.now(),
-      title: title.trim(),
-      description: description.trim(),
-      date: new Date().toLocaleDateString(),
-      files
-    };
-
-    setNotices(old => [notice, ...old]);
-    addEvent(`Published notice: ${notice.title}`);
-
-    setTitle("");
-    setDescription("");
-    setFiles([]);
-    setShowForm(false);
+    noticeSaving.current = true;
+    setPublishing(true);setNoticeProgress({phase:"Preparing files",percent:null});
+    try {
+      const prepared = await preparePrivateAttachments(files,"notice");
+      setNoticeProgress({phase:"Publishing",percent:null});
+      const { notice: row } = await execute("admin.notices.save", {
+        title: title.trim(), content: description.trim(), audience: "all", isPublished: true
+      }, true);
+      const attachments = await attachPrivateFiles("notice", row.$id, prepared,setNoticeProgress);
+      if(attachments.length<prepared.length)alert("Notice saved with "+attachments.length+" of "+prepared.length+" attachments. Review it before retrying.");
+      const notice = { id: row.$id, title: row.title, description: row.content,
+        date: new Date(row.$createdAt).toLocaleDateString(), files: attachments.map(a=>({name:a.file_name,attachmentId:a.$id})) };
+      setNotices(old => [notice, ...old.filter(item => item.id !== notice.id)]);
+      addEvent("Published notice: " + notice.title);
+      setTitle(""); setDescription(""); setFiles([]); setShowForm(false);
+    } catch (error) {
+      alert("Could not publish notice: " + error.message);
+    } finally {
+      noticeSaving.current = false;
+      setPublishing(false);setNoticeProgress(null);
+    }
   }
-
   function deleteSelected() {
     if (!deleteTarget) return;
-
-    setNotices(old =>
-      old.filter(item => !deleteTarget.ids.includes(item.id))
-    );
-
-    addEvent(`Deleted ${deleteTarget.ids.length} notice(s)`);
-    setSelected([]);
     setDeleteTarget(null);
-
-    alert("Frontend preview: password verification is not connected to authentication.");
+    setSelected([]);
+    alert("Secure server-side deletion is not verified. No notices were deleted.");
   }
-
   return (
     <section className="panel">
       <div className="panel-header">
@@ -1098,7 +1068,7 @@ function AdminNotices({ notices, setNotices, addEvent }) {
         </div>
 
         <button
-          className="primary"
+          className="primary" disabled={publishing}
           onClick={() => setShowForm(value => !value)}
         >
           <Plus size={17} /> Publish Notice
@@ -1107,6 +1077,7 @@ function AdminNotices({ notices, setNotices, addEvent }) {
 
       {showForm && (
         <form className="inline-add-form" onSubmit={publish}>
+          <fieldset disabled={publishing} style={{display:"contents"}}>
           <input
             required
             value={title}
@@ -1127,10 +1098,12 @@ function AdminNotices({ notices, setNotices, addEvent }) {
             <input
               type="file"
               multiple
+              accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt,.zip,.jpg,.jpeg,.png,.webp,.mp4,.mp3,.m4a"
               onChange={e => setFiles(Array.from(e.target.files || []))}
             />
           </label>
 
+          <p className="muted small-text">Up to 50 MB per attachment when enabled by the server.</p>
           {files.map((file, index) => (
             <p
               className="small-text muted"
@@ -1149,10 +1122,12 @@ function AdminNotices({ notices, setNotices, addEvent }) {
               Cancel
             </button>
 
-            <button className="primary" type="submit">
+            <button className="primary" type="submit" disabled={publishing}>
               <Megaphone size={17} /> Publish
             </button>
           </div>
+          </fieldset>
+          {noticeProgress&&<div className="upload-progress" role="status"><strong>{noticeProgress.phase}{noticeProgress.fileName?" "+noticeProgress.index+"/"+noticeProgress.total+": "+noticeProgress.fileName:"…"}</strong><progress aria-label="File upload progress" max={100} {...(noticeProgress.percent==null?{}:{value:noticeProgress.percent})}/><span>{noticeProgress.percent==null?"Please wait…":noticeProgress.percent+"%"}</span></div>}
         </form>
       )}
 
@@ -1222,7 +1197,7 @@ function AdminNotices({ notices, setNotices, addEvent }) {
                   className="staff-attachment-list"
                   key={`${file.name}-${index}`}
                 >
-                  <Paperclip size={14} /> {file.name}
+                  <Paperclip size={14} /> {file.name}{file.attachmentId && <button className="secondary" onClick={() => downloadPrivateAttachment(file.attachmentId).catch(e=>alert(e.message))}>Download</button>}
                 </span>
               ))}
             </div>
@@ -1255,28 +1230,91 @@ function AdminNotices({ notices, setNotices, addEvent }) {
 
 /* Notifications */
 
-function AdminNotifications({ events, setEvents }) {
+function AdminNotifications({ revision }) {
   const [selected, setSelected] = useState([]);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [search, setSearch] = useState("");
+  const [logs, setLogs] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [reload, setReload] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const dismissInFlight = useRef(false);
 
+  useEffect(() => {
+    let cancelled = false;
+    execute("admin.activity.list", { limit: 100 }, true)
+      .then(result => {
+        if (cancelled) return;
+        if (!Array.isArray(result.logs)) throw new Error("Activity records were not returned.");
+        setLogs(result.logs.filter(log => typeof log.$id === "string"));
+        setError("");
+        setLoading(false);
+      })
+      .catch(err => {
+        if (cancelled) return;
+        setLogs([]);
+        setError(err.message);
+        setLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [reload, revision]);
+
+  function titleFor(log) {
+    const labels = {
+      student_account_deleted: "Student account and linked records deleted",
+      unused_account_deleted: "Unused account deleted",
+      account_cleanup_incomplete: "Account cleanup incomplete"
+    };
+    const action = String(log.action || "Workspace activity");
+    return Object.hasOwn(labels, action) ? labels[action] : action
+      .replace(/[._-]+/g, " ")
+      .replace(/^./, letter => letter.toUpperCase());
+  }
+  function dateFor(log) {
+    const date = new Date(log.$createdAt);
+    return Number.isNaN(date.getTime()) ? "Date unavailable" : date.toLocaleString();
+  }
+  const events = logs.map(log => ({
+    id: log.$id,
+    title: titleFor(log),
+    date: dateFor(log),
+    role: String(log.actor_role || ""),
+  }));
+  const validIds = new Set(events.map(item => item.id));
+  const selectedIds = selected.filter(id => validIds.has(id));
   const filtered = events.filter(item =>
-    `${item.title} ${item.date}`
+    `${item.title} ${item.date} ${item.role}`
       .toLowerCase()
       .includes(search.toLowerCase())
   );
 
-  function remove() {
-    if (!deleteTarget) return;
+  function refresh() {
+    setLoading(true);
+    setError("");
+    setReload(value => value + 1);
+  }
 
-    setEvents(old =>
-      old.filter(item => !deleteTarget.ids.includes(item.id))
-    );
-
-    setSelected([]);
-    setDeleteTarget(null);
-
-    alert("Frontend preview: password verification is not connected to authentication.");
+  async function remove(password) {
+    if (!deleteTarget || dismissInFlight.current) return;
+    const ids = deleteTarget.ids;
+    dismissInFlight.current = true;
+    setBusy(true);
+    try {
+      const result = await execute("admin.activity.dismiss", { ids, confirmPassword: password }, true);
+      if (!Number.isInteger(result?.dismissedCount) || result.dismissedCount !== ids.length) {
+        throw new Error("Notification removal could not be fully confirmed. The list has been refreshed.");
+      }
+      setSelected([]);
+      setDeleteTarget(null);
+      setLogs(old => old.filter(log => !ids.includes(log.$id)));
+    } catch (err) {
+      alert("Notification removal not completed: " + err.message);
+    } finally {
+      refresh();
+      dismissInFlight.current = false;
+      setBusy(false);
+    }
   }
 
   return (
@@ -1285,7 +1323,7 @@ function AdminNotifications({ events, setEvents }) {
         <div>
           <h2>Notifications</h2>
           <p className="muted">
-            Admin account and workspace activity.
+            Recent account and workspace activity. Removing a notification hides it from your view without deleting the audit record.
           </p>
         </div>
       </div>
@@ -1293,17 +1331,18 @@ function AdminNotifications({ events, setEvents }) {
       <div className="list-toolbar">
         <div className="search-box">
           <Search size={17} />
-
           <input
             value={search}
             onChange={e => setSearch(e.target.value)}
             placeholder="Search notifications..."
+            aria-label="Search notifications"
           />
         </div>
 
         <div className="selection-actions">
           <button
             className="secondary"
+            disabled={loading || busy || !filtered.length}
             onClick={() => setSelected(filtered.map(item => item.id))}
           >
             Select All
@@ -1311,6 +1350,7 @@ function AdminNotifications({ events, setEvents }) {
 
           <button
             className="secondary"
+            disabled={busy}
             onClick={() => setSelected([])}
           >
             Cancel
@@ -1318,47 +1358,56 @@ function AdminNotifications({ events, setEvents }) {
 
           <button
             className="danger-button"
-            disabled={!selected.length}
-            onClick={() => setDeleteTarget({ ids: selected })}
+            disabled={loading || busy || !selectedIds.length}
+            onClick={() => setDeleteTarget({ ids: selectedIds })}
           >
-            <Trash2 size={16} /> Delete Selected
+            <Trash2 size={16} /> Delete Selected{selectedIds.length ? ` (${selectedIds.length})` : ""}
           </button>
         </div>
       </div>
 
-      <div className="managed-list">
-        {filtered.map(item => (
-          <div className="managed-item" key={item.id}>
-            <input
-              type="checkbox"
-              checked={selected.includes(item.id)}
-              onChange={() => setSelected(old =>
-                old.includes(item.id)
-                  ? old.filter(id => id !== item.id)
-                  : [...old, item.id]
-              )}
-            />
+      {loading && <p className="muted" role="status">Loading recent activity...</p>}
+      {error && <div role="alert"><p className="muted">{error}</p><button className="secondary" onClick={refresh}>Retry</button></div>}
+      {!loading && !error && (
+        <div className="managed-list">
+          {filtered.map(item => (
+            <div className="managed-item" key={item.id}>
+              <input
+                type="checkbox"
+                aria-label={`Select ${item.title}`}
+                disabled={busy}
+                checked={selectedIds.includes(item.id)}
+                onChange={() => setSelected(old =>
+                  old.includes(item.id)
+                    ? old.filter(id => id !== item.id)
+                    : [...old, item.id]
+                )}
+              />
 
-            <div className="managed-item-icon">
-              <Bell />
+              <div className="managed-item-icon">
+                <Bell />
+              </div>
+
+              <div className="managed-item-body">
+                <strong>{item.title}</strong>
+                <span className="muted small-text">{[item.role, item.date].filter(Boolean).join(" · ")}</span>
+              </div>
             </div>
+          ))}
 
-            <div className="managed-item-body">
-              <strong>{item.title}</strong>
-              <span className="muted small-text">{item.date}</span>
-            </div>
-          </div>
-        ))}
-
-        {!filtered.length && (
-          <p className="empty-cell">No notifications available.</p>
-        )}
-      </div>
+          {!filtered.length && (
+            <p className="empty-cell">No notifications available.</p>
+          )}
+        </div>
+      )}
 
       {deleteTarget && (
         <AdminPasswordConfirm
           count={deleteTarget.ids.length}
-          onCancel={() => setDeleteTarget(null)}
+          serverVerified
+          activityDismiss
+          busy={busy}
+          onCancel={() => { if (!dismissInFlight.current) setDeleteTarget(null); }}
           onConfirm={remove}
         />
       )}
@@ -1374,7 +1423,7 @@ function AdminSettings({ userId, onSignOut, addEvent }) {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [show, setShow] = useState(false);
 
-  function updatePassword(e) {
+  async function updatePassword(e) {
     e.preventDefault();
 
     if (!currentPassword.trim()) {
@@ -1382,8 +1431,9 @@ function AdminSettings({ userId, onSignOut, addEvent }) {
       return;
     }
 
-    if (newPassword.length !== 16) {
-      alert("Admin password must contain exactly 16 characters.");
+    if (newPassword.length < 8 || !/[A-Z]/.test(newPassword) || !/[a-z]/.test(newPassword) ||
+        !/\d/.test(newPassword) || !/[^A-Za-z0-9]/.test(newPassword)) {
+      alert("Admin password must contain at least 8 characters, uppercase, lowercase, a number and a symbol.");
       return;
     }
 
@@ -1392,9 +1442,14 @@ function AdminSettings({ userId, onSignOut, addEvent }) {
       return;
     }
 
-    alert("Password change preview submitted. No password has been changed because backend authentication is not connected.");
-
-    addEvent("Admin password change requested");
+    try {
+      await changeEduTrackPassword(newPassword, currentPassword);
+      addEvent("Admin password changed");
+      alert("Password changed successfully.");
+    } catch (error) {
+      alert("Password was not changed: " + error.message);
+      return;
+    }
 
     setCurrentPassword("");
     setNewPassword("");
@@ -1440,10 +1495,10 @@ function AdminSettings({ userId, onSignOut, addEvent }) {
             <input
               required
               type={show ? "text" : "password"}
-              maxLength={16}
+              minLength={8}
               value={newPassword}
               onChange={e => setNewPassword(e.target.value)}
-              placeholder="Exactly 16 characters"
+              placeholder="At least 8 characters"
             />
           </label>
 
@@ -1452,7 +1507,7 @@ function AdminSettings({ userId, onSignOut, addEvent }) {
             <input
               required
               type={show ? "text" : "password"}
-              maxLength={16}
+              minLength={8}
               value={confirmPassword}
               onChange={e => setConfirmPassword(e.target.value)}
             />
@@ -1488,6 +1543,100 @@ function AdminSettings({ userId, onSignOut, addEvent }) {
   );
 }
 
+/* Academic setup uses stable backend IDs; it never creates placeholder records. */
+function AcademicSetup({ department, staff, students, onRefreshDirectory }) {
+  const [data, setData] = useState({ classes: [], subjects: [], assignments: [] });
+  const [form, setForm] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [reload, setReload] = useState(0);
+  const saving = useRef(false);
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([
+      execute("admin.classes.list", { departmentId: department.id }, true),
+      execute("admin.subjects.list", { departmentId: department.id }, true),
+      execute("admin.classAssignments.list", {}, true)
+    ]).then(([classes, subjects, assignments]) => {
+      if (cancelled) return;
+      const classIds = new Set(classes.classes.map(row => row.$id));
+      setData({ classes: classes.classes, subjects: subjects.subjects,
+        assignments: assignments.assignments.filter(row => classIds.has(row.class_id)) });
+      setError(""); setLoading(false);
+    }).catch(err => { if (!cancelled) { setError(err.message); setLoading(false); } });
+    return () => { cancelled = true; };
+  }, [department.id, reload]);
+  const eligibleStaff = staff.filter(row => row.accountStatus === "active");
+  const eligibleStudents = students.filter(row => row.departmentId === department.id && row.accountStatus === "active");
+
+  function refresh() { setLoading(true); setReload(value => value + 1); }
+  async function save(values) {
+    if (saving.current) return;
+    saving.current = true;
+    try {
+      const capability = await execute("admin.academic.capabilities", {}, true);
+      if (capability.version !== "academic-relationships-v1") throw new Error("Academic validation API is not active yet.");
+      if (form.type === "class") {
+        await execute("admin.classes.save", { ...values, id: form.row?.$id, departmentId: department.id, semester: Number(values.semester), isActive: true }, true);
+      } else if (form.type === "subject") {
+        const cls = data.classes.find(row => row.$id === values.classId);
+        if (!cls) throw new Error("Select a class in this department.");
+        await execute("admin.subjects.save", { ...values, id: form.row?.$id, departmentId: department.id, semester: cls.semester, isActive: true }, true);
+      } else if (form.type === "assignment") {
+        const subject = data.subjects.find(row => row.$id === values.subjectId);
+        const cls = data.classes.find(row => row.$id === subject?.class_id);
+        if (!cls || !values.staffId) throw new Error("Select a class subject and an active staff member.");
+        await execute("admin.classAssignments.save", { staffId: values.staffId, subjectId: subject.$id, classId: cls.$id, academicYear: cls.academic_year, isActive: true }, true);
+      } else if (form.type === "studentClass") {
+        const student = eligibleStudents.find(row => row.id === values.studentId);
+        const cls = data.classes.find(row => row.$id === values.classId);
+        if (!student || !cls) throw new Error("Select a student and class from this department.");
+        await execute("admin.students.save", { id: student.id, classId: cls.$id, departmentId: department.id }, true);
+        onRefreshDirectory();
+      }
+      setForm(null); refresh();
+    } catch (err) { alert("Could not save: " + err.message); }
+    finally { saving.current = false; }
+  }
+  const classOptions = data.classes.filter(row => row.is_active).map(row => ({ value: row.$id, label: row.class_name + " (" + row.class_code + ")" }));
+  const subjectOptions = data.subjects.filter(row => row.is_active).map(row => ({ value: row.$id, label: row.subject_name + " - " + (data.classes.find(c => c.$id === row.class_id)?.class_code || "") }));
+  const formFields = form?.type === "class" ? [
+    {key:"className",label:"Class name"}, {key:"classCode",label:"Class code"},
+    {key:"semester",label:"Semester",type:"number"}, {key:"academicYear",label:"Academic year"}
+  ] : form?.type === "subject" ? [
+    {key:"subjectName",label:"Subject name"}, {key:"subjectCode",label:"Subject code"},
+    {key:"classId",label:"Class",options:classOptions}
+  ] : form?.type === "assignment" ? [
+    {key:"staffId",label:"Staff",options:eligibleStaff.map(row=>({value:row.id,label:row.name + " (" + row.staffId + ")"}))},
+    {key:"subjectId",label:"Class subject",options:subjectOptions}
+  ] : [
+    {key:"studentId",label:"Student",options:eligibleStudents.map(row=>({value:row.id,label:row.name + " (" + row.roll + ")"}))},
+    {key:"classId",label:"Class",options:classOptions}
+  ];
+  return <section className="panel">
+    <h2>{department.name}: Academic setup</h2>
+    <p className="muted">Create actual classes and subjects, assign teaching staff, and enroll students into classes.</p>
+    {loading && <p role="status">Loading academic records...</p>}
+    {error && <p role="alert">{error} <button className="secondary" onClick={refresh}>Retry</button></p>}
+    <div className="modal-actions">
+      <button className="primary" disabled={loading} onClick={()=>setForm({type:"class"})}>Add Class</button>
+      <button className="secondary" disabled={!classOptions.length || loading} onClick={()=>setForm({type:"subject"})}>Add Subject</button>
+      <button className="secondary" disabled={!subjectOptions.length || !eligibleStaff.length || loading} onClick={()=>setForm({type:"assignment"})}>Assign Staff</button>
+      <button className="secondary" disabled={!classOptions.length || !eligibleStudents.length || loading} onClick={()=>setForm({type:"studentClass"})}>Assign Student</button>
+    </div>
+    <h3>Classes</h3>
+    {data.classes.map(row=><div className="managed-item" key={row.$id}><div className="managed-item-body"><strong>{row.class_name} ({row.class_code})</strong><p>Semester {row.semester} · {row.academic_year}</p></div><button className="secondary" onClick={()=>setForm({type:"class",row,initial:{className:row.class_name,classCode:row.class_code,semester:row.semester,academicYear:row.academic_year}})}>Edit</button></div>)}
+    {!loading && !data.classes.length && <p className="muted">No classes yet.</p>}
+    <h3>Subjects</h3>
+    {data.subjects.map(row=><div className="managed-item" key={row.$id}><div className="managed-item-body"><strong>{row.subject_name} ({row.subject_code})</strong><p>{data.classes.find(c=>c.$id===row.class_id)?.class_name}</p></div><button className="secondary" onClick={()=>setForm({type:"subject",row,initial:{subjectName:row.subject_name,subjectCode:row.subject_code,classId:row.class_id}})}>Edit</button></div>)}
+    {!loading && !data.subjects.length && <p className="muted">No subjects yet.</p>}
+    <h3>Teaching assignments</h3>
+    {data.assignments.map(row=><div className="managed-item" key={row.$id}><div className="managed-item-body"><strong>{staff.find(s=>s.id===row.staff_id)?.name || "Staff"}</strong><p>{data.subjects.find(s=>s.$id===row.subject_id)?.subject_name} · {row.academic_year}</p></div></div>)}
+    {!loading && !data.assignments.length && <p className="muted">No teaching assignments yet.</p>}
+    {form && <AdminModal title={{class:"Class details",subject:"Subject details",assignment:"Assign staff",studentClass:"Assign student"}[form.type]} fields={formFields} initial={form.initial || {}} onClose={()=>setForm(null)} onSave={save}/>}
+  </section>;
+}
+
 /* Main Admin Workspace */
 
 export default function AdminWorkspace({
@@ -1503,30 +1652,128 @@ export default function AdminWorkspace({
   const [active, setActive] = useState("Home");
   const [selectedDepartment, setSelectedDepartment] = useState(null);
   const [selectedBatch, setSelectedBatch] = useState(null);
+  const [selectedClass, setSelectedClass] = useState(null);
+  const [classCatalog, setClassCatalog] = useState({ batchId: "", classes: [], status: "loading" });
+  const [classModal, setClassModal] = useState(null);
   const [batchModal, setBatchModal] = useState(false);
-  const [createdBatches, setCreatedBatches] = useState({});
+  const [batchCatalog, setBatchCatalog] = useState({ departmentId: "", batches: [], status: "loading" });
+  const [batchRoster, setBatchRoster] = useState({ key: "", students: [], status: "loading" });
+  const [batchReload, setBatchReload] = useState(0);
+  const [batchBusy, setBatchBusy] = useState(false);
   const [studentModal, setStudentModal] = useState(null);
+  const [studentIdentityTarget, setStudentIdentityTarget] = useState(null);
   const [staffModal, setStaffModal] = useState(null);
+  const [staffIdentityTarget, setStaffIdentityTarget] = useState(null);
   const [departmentModal, setDepartmentModal] = useState(null);
   const [hodModal, setHodModal] = useState(null);
   const [detailStudent, setDetailStudent] = useState(null);
   const [detailStaff, setDetailStaff] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [temporaryPassword, setTemporaryPassword] = useState(null);
+  const temporaryPasswordInFlight = useRef(false);
   const [notices, setNotices] = useState([]);
+  const [noticeError, setNoticeError] = useState("");
+  useEffect(() => {
+    let cancelled = false;
+    execute("admin.notices.list", {}, true)
+      .then(result => {
+        if (!cancelled) setNotices(result.notices.map(row => ({
+          id: row.$id, title: row.title, description: row.content,
+          date: new Date(row.$createdAt).toLocaleDateString(), files: (row.attachments || []).map(a=>({name:a.file_name,attachmentId:a.$id}))
+        })));
+      })
+      .catch(error => { if (!cancelled) setNoticeError(error.message); });
+    return () => { cancelled = true; };
+  }, []);
   const [excelImportOpen, setExcelImportOpen] = useState(false);
 
-  const [events, setEvents] = useState([
-    {
-      id: 1,
-      title: "Admin workspace session started",
-      date: new Date().toLocaleString()
-    }
-  ]);
+  const [activityRevision, setActivityRevision] = useState(0);
 
-  const [deleteAction, setDeleteAction] = useState(null);
+  const accountDeleteInFlight = useRef(false);
+  const [deletingAccounts, setDeletingAccounts] = useState(false);
+  const departmentSaving = useRef(false);
+  const [departmentStatus, setDepartmentStatus] = useState("loading");
+  const [departmentError, setDepartmentError] = useState("");
+  const [departmentReload, setDepartmentReload] = useState(0);
+  const [directoryStatus, setDirectoryStatus] = useState("loading");
+  const [directoryError, setDirectoryError] = useState("");
+  const [directoryReload, setDirectoryReload] = useState(0);
+  const accountSaving = useRef(false);
+  const [savingAccount, setSavingAccount] = useState(false);
+  const [registrationReady, setRegistrationReady] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    execute("admin.registration.capabilities", {}, true)
+      .then(result => { if (!cancelled) setRegistrationReady(result.version === "academic-registration-v1"); })
+      .catch(() => { if (!cancelled) setRegistrationReady(false); });
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (departmentStatus !== "ready") return;
+    const codeById = new Map(departments.map(department => [department.id, department.code]));
+    Promise.all([
+      execute("admin.students.list", {}, true),
+      execute("admin.staff.list", {}, true)
+    ]).then(([studentResult, staffResult]) => {
+      if (cancelled) return;
+      setStudents(studentResult.students.map(row => ({
+        id: row.$id, name: row.full_name, roll: row.roll_number,
+        email: row.email, phone: row.phone || "", parentPhone: row.parent_phone || "",
+        departmentId: row.department_id, department: codeById.get(row.department_id) || "",
+        batch: normalizeBatch(row.admission_batch), classId: row.class_id || null, accountStatus: row.account_status
+      })));
+      setStaff(staffResult.staff.map(row => ({
+        id: row.$id, name: row.full_name, staffId: row.employee_id,
+        email: row.email, phone: row.phone || "",
+        departmentId: row.department_id, department: codeById.get(row.department_id) || "",
+        designation: row.designation, accountStatus: row.account_status
+      })));
+      setDirectoryError("");
+      setDirectoryStatus("ready");
+    }).catch(error => {
+      if (cancelled) return;
+      setStudents([]);
+      setStaff([]);
+      setDirectoryError(error.message);
+      setDirectoryStatus("error");
+    });
+    return () => { cancelled = true; };
+  }, [departmentStatus, departments, directoryReload, setStudents, setStaff]);
+
+  function retryDirectories() {
+    setDirectoryStatus("loading");
+    setDirectoryError("");
+    setDirectoryReload(value => value + 1);
+  }
+  useEffect(() => {
+    let cancelled = false;
+    execute("admin.departments.list", {}, true)
+      .then(({ departments: rows }) => {
+        if (cancelled) return;
+        setDepartments(rows.map(row => ({
+          ...row, id: row.$id, name: row.department_name,
+          code: row.department_code, hod: row.hod_staff_id ? "Assigned" : "Not assigned"
+        })));
+        setDepartmentStatus("ready");
+      })
+      .catch(error => {
+        if (cancelled) return;
+        setDepartments([]);
+        setDepartmentError(error.message);
+        setDepartmentStatus("error");
+      });
+    return () => { cancelled = true; };
+  }, [setDepartments, departmentReload]);
+
+  function retryDepartments() {
+    setDepartmentError("");
+    setDepartmentStatus("loading");
+    setDepartmentReload(value => value + 1);
+  }
   // Browser Back/Forward navigation for the Admin workspace.
-  const adminHistoryRestoring = useRef(false);
+    const adminHistoryRestoring = useRef(false);
   const adminPreviousLocation = useRef(null);
 
   useEffect(() => {
@@ -1534,7 +1781,8 @@ export default function AdminWorkspace({
       edutrackAdminWorkspace: true,
       active: "Home",
       selectedDepartment: null,
-      selectedBatch: null
+      selectedBatch: null,
+      selectedClass: null
     };
 
     window.history.pushState(
@@ -1554,10 +1802,12 @@ export default function AdminWorkspace({
         setActive(location.active || "Home");
         setSelectedDepartment(location.selectedDepartment || null);
         setSelectedBatch(location.selectedBatch || null);
+        setSelectedClass(location.selectedClass || null);
       } else {
         setActive("Home");
         setSelectedDepartment(null);
         setSelectedBatch(null);
+        setSelectedClass(null);
       }
     }
 
@@ -1574,7 +1824,8 @@ export default function AdminWorkspace({
       edutrackAdminWorkspace: true,
       active,
       selectedDepartment,
-      selectedBatch
+      selectedBatch,
+      selectedClass
     };
 
     if (adminHistoryRestoring.current) {
@@ -1601,24 +1852,21 @@ export default function AdminWorkspace({
     );
 
     adminPreviousLocation.current = currentLocation;
-  }, [active, selectedDepartment, selectedBatch]);
+  }, [active, selectedDepartment, selectedBatch, selectedClass]);
 
-  function addEvent(title) {
-    setEvents(old => [
-      {
-        id: Date.now() + Math.random(),
-        title,
-        date: new Date().toLocaleString()
-      },
-      ...old
-    ]);
-  }
+  // Activity is recorded by the backend; refresh the persisted feed, never fabricate it.
+  function addEvent() { setActivityRevision(value => value + 1); }
 
   function navigate(page) {
     setActive(page);
     setSelectedDepartment(null);
     setSelectedBatch(null);
+    setSelectedClass(null);
+    setClassModal(null);
+    setExcelImportOpen(false);
+    setStudentIdentityTarget(null);
     setStudentModal(null);
+    setStaffIdentityTarget(null);
     setStaffModal(null);
     setDepartmentModal(null);
     setHodModal(null);
@@ -1629,279 +1877,363 @@ export default function AdminWorkspace({
     });
   }
 
-  function askDelete(ids, action) {
-    if (!ids.length) return;
-
-    setDeleteAction(() => action);
-    setDeleteTarget({ ids });
+  function askDelete(ids, role) {
+    if (!ids.length || accountDeleteInFlight.current) return;
+    setDeleteTarget({ ids, role });
   }
 
-  function confirmBulkDelete() {
-    if (!deleteTarget || !deleteAction) return;
-
-    deleteAction(deleteTarget.ids);
-
-    addEvent(`Deleted ${deleteTarget.ids.length} record(s)`);
-
-    setDeleteTarget(null);
-    setDeleteAction(null);
-
-    alert("Frontend preview only: connect password verification to your authentication backend.");
+  async function confirmBulkDelete(password, cascadeConfirmed) {
+    if (!deleteTarget || accountDeleteInFlight.current) return;
+    const target = deleteTarget;
+    accountDeleteInFlight.current = true;
+    setDeletingAccounts(true);
+    try {
+      const result = await deleteAcademicAccounts(execute, { ...target, ...(target.role === "student" ? { confirmCascade: cascadeConfirmed === true } : { confirmStaffRemoval: cascadeConfirmed === true }) }, password);
+      addEvent(`Deleted ${result.deletedCount} ${target.role} account(s)`);
+      setDeleteTarget(null);
+    } catch (error) {
+      alert("Account deletion not completed: " + error.message);
+    } finally {
+      // Never remove a local row optimistically; refresh even after a partial server error.
+      retryDirectories();
+      accountDeleteInFlight.current = false;
+      setDeletingAccounts(false);
+    }
   }
 
   function removeStudent(row) {
-    askDelete(
-      [row.id],
-      ids => setStudents(old =>
-        old.filter(item => !ids.includes(item.id))
-      )
-    );
+    askDelete([row.id], "student");
   }
 
   function removeStaff(row) {
-    askDelete(
-      [row.id],
-      ids => setStaff(old =>
-        old.filter(item => !ids.includes(item.id))
-      )
-    );
+    askDelete([row.id], "staff");
   }
 
-  function importStudents(importedRows) {
-    const newStudents = importedRows.map((row, index) => ({
-      id: Date.now() + index + Math.random(),
-      name: row.name,
-      roll: row.roll,
-      email: row.email,
-      phone: row.phone,
-      parentPhone: row.parentPhone,
-      department: row.department,
-      batch: row.batch
-    }));
-
-    setStudents(old => [...old, ...newStudents]);
-
-    const newBatches = {};
-
-    newStudents.forEach(student => {
-      const department = departments.find(
-        item => item.code === student.department
-      );
-
-      if (!department) return;
-
-      if (!newBatches[department.id]) {
-        newBatches[department.id] = [];
-      }
-
-      newBatches[department.id].push(student.batch);
-    });
-
-    setCreatedBatches(old => {
-      const updated = { ...old };
-
-      Object.entries(newBatches).forEach(([departmentId, batchList]) => {
-        updated[departmentId] = [
-          ...new Set([
-            ...(updated[departmentId] || []),
-            ...batchList
-          ])
-        ];
-      });
-
-      return updated;
-    });
-
-    addEvent(`Imported ${newStudents.length} students from Excel`);
-
-    alert(
-      `Successfully imported ${newStudents.length} student(s). They are now grouped by department and admission batch.`
-    );
+  async function requireRegistrationBackend() {
+    try {
+      const result = await execute("admin.registration.capabilities", {}, true);
+      if (result.version === "academic-registration-v1") return;
+    } catch {
+      // Older live API has no registration capability.
+    }
+    throw new Error("The updated registration API is not active yet. No account was created.");
   }
 
-  const departmentStudents = useMemo(() => {
-    if (!selectedDepartment) return [];
+  async function importStudents(importedRows, targetScope) {
+    if (accountSaving.current) return false;
+    accountSaving.current = true;
+    setSavingAccount(true);
+    try {
+      await requireRegistrationBackend();
+      const rows = importRowsForClass(targetScope, targetScope?.isActive && !targetScope?.legacy, importedRows);
+      if (rows.length > 200) throw new Error("Import up to 200 students at a time.");
+      const result = await execute("admin.students.import", { students: rows }, true);
+      retryDirectories();
+      addEvent("Imported " + result.createdCount + " student records");
+      alert("Created: " + result.createdCount + "; skipped: " + result.skippedCount);
+      setExcelImportOpen(false);
+      return true;
+    } catch (error) {
+      alert("Import not completed: " + error.message);
+      return false;
+    } finally {
+      accountSaving.current = false;
+      setSavingAccount(false);
+    }
+  }
 
-    return students.filter(
-      student => student.department === selectedDepartment.code
-    );
-  }, [students, selectedDepartment]);
-
-  const batches = useMemo(() => {
-    if (!selectedDepartment) return [];
-
-    const studentBatches = departmentStudents
-      .map(student => normalizeBatch(student.batch))
-      .filter(Boolean);
-
-    const manuallyCreated = createdBatches[selectedDepartment.id] || [];
-
-    return [
-      ...new Set([
-        ...studentBatches,
-        ...manuallyCreated
-      ])
-    ].sort();
-  }, [selectedDepartment, departmentStudents, createdBatches]);
-
+  const batchDepartmentId = selectedDepartment?.id || "";
+  useEffect(() => {
+    if (!batchDepartmentId) return;
+    let cancelled = false;
+    execute("admin.batches.list", { departmentId: batchDepartmentId }, true)
+      .then(result => { if (!cancelled) setBatchCatalog({ departmentId: batchDepartmentId, batches: result.batches, status: "ready" }); })
+      .catch(error => { if (!cancelled) setBatchCatalog({ departmentId: batchDepartmentId, batches: [], status: "error", error: error.message }); });
+    return () => { cancelled = true; };
+  }, [batchDepartmentId, batchReload, directoryReload]);
+  const currentBatchCatalog = batchCatalog.departmentId === batchDepartmentId ? batchCatalog : { batches: [], status: "loading" };
+  const batchRecords = currentBatchCatalog.batches;
+  const selectedBatchRecord = resolveSelectedBatch(batchRecords, selectedBatch);
+  const selectedBatchId = selectedBatchRecord?.id || "";
+  const selectedBatchLabel = batchLabel(selectedBatchRecord);
+  // Refresh an inferred cohort while its Classes page is open, so another
+  // administrator's registration becomes visible without opening a form.
+  useEffect(() => {
+    if (active !== "Department Classes" || !selectedBatchRecord?.legacy || classModal || batchBusy) return;
+    const refresh = () => { if (document.visibilityState === "visible") setBatchReload(value => value + 1); };
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [active, selectedBatchRecord?.legacy, classModal, batchBusy]);
+  useEffect(() => {
+    if (!selectedBatchId) return;
+    let cancelled = false;
+    execute("admin.batchClasses.list", { batchId: selectedBatchId }, true)
+      .then(result => { if (!cancelled) setClassCatalog({ batchId: selectedBatchId, classes: result.classes, status: "ready" }); })
+      .catch(error => { if (!cancelled) setClassCatalog({ batchId: selectedBatchId, classes: [], status: "error", error: error.message }); });
+    return () => { cancelled = true; };
+  }, [selectedBatchId, batchReload, directoryReload]);
+  const currentClassCatalog = selectedBatchRecord?.legacy && !selectedBatchId ? { classes: [], status: "ready" } : classCatalog.batchId === selectedBatchId && selectedBatchId ? classCatalog : { classes: [], status: "loading" };
+  const selectedClassRecord = currentClassCatalog.classes.find(row => row.id === selectedClass);
+  const classScope = selectedClassRecord && selectedBatchRecord && selectedDepartment ? {
+    classId: selectedClassRecord.id, className: selectedClassRecord.className, classCode: selectedClassRecord.classCode,
+    batchId: selectedBatchId, batchLabel: selectedBatchLabel,
+    startYear: Number(selectedBatchRecord.startYear || selectedBatchRecord.admissionBatch), department: selectedDepartment,
+    isActive: selectedClassRecord.isActive === true, legacy: selectedClassRecord.legacy === true
+  } : null;
+  const rosterKey = selectedBatchId && selectedClass ? selectedBatchId + ":" + selectedClass : "";
+  useEffect(() => {
+    if (!selectedBatchId || !selectedClass) return;
+    let cancelled = false;
+    execute("admin.batchClasses.students", { batchId: selectedBatchId, classId: selectedClass }, true)
+      .then(result => { if (!cancelled) setBatchRoster({ key: rosterKey, students: result.students, status: "ready" }); })
+      .catch(error => { if (!cancelled) setBatchRoster({ key: rosterKey, students: [], status: "error", error: error.message }); });
+    return () => { cancelled = true; };
+  }, [selectedBatchId, selectedClass, rosterKey, batchReload, directoryReload]);
   const departmentStaff = selectedDepartment
     ? staff.filter(person => person.department === selectedDepartment.code)
     : [];
 
   /* Student saving: works from both department and global pages. */
 
-  function saveStudent(values) {
-    const existingStudent = studentModal?.id
-      ? students.find(item => item.id === studentModal.id)
-      : null;
-
-    const departmentCode =
-      selectedDepartment?.code ||
-      existingStudent?.department ||
-      studentModal?.department ||
-      values.department ||
-      "";
-
-    const data = {
-      ...existingStudent,
-      ...studentModal,
-      ...values,
-      batch: normalizeBatch(
-        values.batch ||
-        selectedBatch ||
-        existingStudent?.batch ||
-        studentModal?.batch
-      ),
-      department: departmentCode,
-      id: studentModal?.id || Date.now()
-    };
-
-    setStudents(old =>
-      studentModal?.id
-        ? old.map(item =>
-            item.id === studentModal.id ? data : item
-          )
-        : [...old, data]
-    );
-
-    addEvent(
-      `${studentModal?.id ? "Updated" : "Added"} student ${data.roll}`
-    );
-
-    setStudentModal(null);
+  async function saveStudent(values, confirmPassword) {
+    if (accountSaving.current || !studentModal) return;
+    const original = studentModal;
+    if (studentIdentityChanged(original, values) && !confirmPassword) {
+      setStudentIdentityTarget(values);
+      return;
+    }
+    accountSaving.current = true;
+    setSavingAccount(true);
+    try {
+      const department = selectedDepartment || departments.find(item => item.code === values.department) ||
+        departments.find(item => item.id === original.departmentId);
+      const admissionBatch = selectedClassRecord ? Number(selectedBatchRecord.startYear || selectedBatchRecord.admissionBatch) : Number(String(values.batch || "").match(/^\d{4}/)?.[0]);
+      if (!department || !Number.isFinite(admissionBatch)) throw new Error("Select a valid department and admission year.");
+      if (!original.id && (!selectedClassRecord?.id || !selectedClassRecord.isActive)) throw new Error("Select an active class before adding a student.");
+      await requireRegistrationBackend();
+      const result = await saveStudentProfile(execute, {
+        original, values, confirmPassword,
+        profile: {
+          fullName: values.name, phone: values.phone, parentPhone: values.parentPhone,
+          departmentId: department.id, admissionBatch,
+          ...(!original.id ? { classId: selectedClassRecord.id } : {}),
+          accountStatus: original.accountStatus || "active"
+        }
+      });
+      retryDirectories();
+      addEvent((original.id ? "Updated" : "Added") + " student " + values.roll);
+      setStudentIdentityTarget(null);
+      setStudentModal(null);
+      const credentialNotice = identityCredentialNotice(result);
+      if (credentialNotice) alert("Student details saved." + credentialNotice);
+    } catch (error) {
+      if (error.identityApplied) {
+        retryDirectories();
+        setStudentIdentityTarget(null);
+        setStudentModal(null);
+        alert(error.message + " Student records have been refreshed." + identityCredentialNotice(error));
+      } else {
+        if (confirmPassword) retryDirectories();
+        alert("Student save not completed: " + error.message);
+      }
+    } finally {
+      accountSaving.current = false;
+      setSavingAccount(false);
+    }
   }
 
   /* Staff saving: works from department and global pages. */
 
-  function saveStaff(values) {
-    const existingStaff = staffModal?.id
-      ? staff.find(item => item.id === staffModal.id)
-      : null;
-
-    const departmentCode =
-      selectedDepartment?.code ||
-      existingStaff?.department ||
-      staffModal?.department ||
-      values.department ||
-      "";
-
-    const data = {
-      ...existingStaff,
-      ...staffModal,
-      ...values,
-      department: departmentCode,
-      id: staffModal?.id || Date.now()
-    };
-
-    setStaff(old =>
-      staffModal?.id
-        ? old.map(item =>
-            item.id === staffModal.id ? data : item
-          )
-        : [...old, data]
-    );
-
-    addEvent(
-      `${staffModal?.id ? "Updated" : "Added"} staff ${data.staffId}`
-    );
-
-    setStaffModal(null);
+  async function saveStaff(values, confirmPassword) {
+    if (accountSaving.current || !staffModal) return;
+    const original = staffModal;
+    if (staffIdentityChanged(original, values) && !confirmPassword) {
+      setStaffIdentityTarget(values);
+      return;
+    }
+    accountSaving.current = true;
+    setSavingAccount(true);
+    try {
+      const department = selectedDepartment || departments.find(item => item.code === values.department) ||
+        departments.find(item => item.id === original.departmentId);
+      if (!department) throw new Error("Select a valid department.");
+      await requireRegistrationBackend();
+      const result = await saveStaffProfile(execute, {
+        original, values, confirmPassword,
+        profile: {
+          fullName: values.name, phone: values.phone, departmentId: department.id,
+          designation: values.designation || original.designation || "Assistant Professor",
+          accountStatus: original.accountStatus || "active"
+        }
+      });
+      retryDirectories();
+      addEvent((original.id ? "Updated" : "Added") + " staff " + values.staffId);
+      setStaffIdentityTarget(null);
+      setStaffModal(null);
+      const credentialNotice = identityCredentialNotice(result);
+      if (credentialNotice) alert("Staff details saved." + credentialNotice);
+    } catch (error) {
+      if (error.identityApplied) {
+        retryDirectories();
+        setStaffIdentityTarget(null);
+        setStaffModal(null);
+        alert(error.message + " Staff records have been refreshed." + identityCredentialNotice(error));
+      } else {
+        if (confirmPassword) retryDirectories();
+        alert("Staff save not completed: " + error.message);
+      }
+    } finally {
+      accountSaving.current = false;
+      setSavingAccount(false);
+    }
   }
 
-  /* Temporary password preview with five-minute expiry. */
+  /* Temporary credentials are generated, verified and expired by the server. */
 
-  function generatePassword(person, type) {
-    const password = makeTemporaryPassword();
-
-    const expiresAt = Date.now() + 5 * 60 * 1000;
-
-    setTemporaryPassword({
-      name: person.name,
-      loginId: type === "Student" ? person.roll : person.staffId,
-      type,
-      password,
-      expiresAt
-    });
-
-    addEvent(
-      `Temporary password generated for ${type} ${
-        type === "Student" ? person.roll : person.staffId
-      }`
-    );
+  async function generatePassword(row, type) {
+    if (temporaryPasswordInFlight.current) return;
+    const role = String(type).toLowerCase();
+    if (!row?.id || !["student", "staff"].includes(role)) return;
+    temporaryPasswordInFlight.current = true;
+    try {
+      const result = await execute("admin.accounts.generateTempPassword", { role, id: row.id }, true);
+      const expiresAt = Date.parse(result.expiresAt);
+      if (result.role !== role || !result.temporaryPassword || !result.loginId || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+        throw new Error("The server did not return a valid temporary credential.");
+      }
+      setTemporaryPassword({ name: result.name, type, loginId: result.loginId, password: result.temporaryPassword, expiresAt });
+    } catch (error) {
+      alert("Temporary password not issued: " + error.message);
+    } finally {
+      temporaryPasswordInFlight.current = false;
+    }
   }
 
-  function createBatch(batch) {
-    if (!selectedDepartment) return;
+  async function saveBatch(values) {
+    if (batchBusy || !selectedDepartment) return;
+    setBatchBusy(true);
+    try {
+      const result = await execute("admin.batches.save", batchSavePayload(selectedDepartment.id, values), true);
+      const saved = result?.batch;
+      if (!saved?.id || saved.legacy || saved.departmentId !== selectedDepartment.id) {
+        throw new Error("Batch save could not be confirmed. Refresh the batch list.");
+      }
+      setBatchCatalog(old => ({
+        departmentId: selectedDepartment.id, status: "ready",
+        batches: [...(old.departmentId === selectedDepartment.id ? old.batches.filter(batch =>
+          Number(batch.startYear || batch.admissionBatch) !== Number(saved.startYear || saved.admissionBatch)
+        ) : []), saved].sort((a,b)=>Number(a.startYear || a.admissionBatch)-Number(b.startYear || b.admissionBatch))
+      }));
 
-    setCreatedBatches(old => ({
-      ...old,
-      [selectedDepartment.id]: [
-        ...new Set([
-          ...(old[selectedDepartment.id] || []),
-          batch
-        ])
-      ]
-    }));
-
-    setSelectedBatch(batch);
-    setBatchModal(false);
-
-    addEvent(
-      `Created batch ${batch} for ${selectedDepartment.code}`
-    );
+      setBatchReload(x => x + 1);
+      retryDirectories();
+      setBatchModal(false);
+      addEvent("Saved batch");
+    } catch(error) { alert("Batch not saved: " + error.message); }
+    finally { setBatchBusy(false); }
   }
 
+  async function removeBatch(batch) {
+    if (batchBusy) return;
+    if (batch.legacy || !batch.id) {
+      alert("This admission group is inferred from existing student records. It cannot be deleted while those records exist. No students, classes or linked records were changed.");
+      return;
+    }
+    if (!window.confirm("Remove batch " + batchLabel(batch) + "? Only batches without linked classes or academic records can be removed.")) return;
+    setBatchBusy(true);
+    try {
+      await execute("admin.batches.remove", { batchId: batch.id, confirm: true }, true);
+      setBatchReload(x => x + 1);
+      retryDirectories();
+    } catch(error) { alert("Batch not removed: " + error.message); }
+    finally { setBatchBusy(false); }
+  }
+
+  async function saveClass(values) {
+    if (batchBusy || !selectedBatchRecord || !selectedDepartment) return;
+    setBatchBusy(true);
+    try {
+      await saveClassInBatch(execute, {
+        departmentId: selectedDepartment.id, batch: selectedBatchRecord,
+        values: {...values, id: classModal.id}
+      }, saved => {
+        setBatchCatalog(old => ({
+          departmentId: selectedDepartment.id, status: "ready",
+          batches: [...(old.departmentId === selectedDepartment.id ? old.batches.filter(batch =>
+            Number(batch.startYear || batch.admissionBatch) !== Number(saved.startYear || saved.admissionBatch)
+          ) : []), saved].sort((a,b)=>Number(a.startYear || a.admissionBatch)-Number(b.startYear || b.admissionBatch))
+        }));
+      });
+      setClassModal(null);
+      setBatchReload(x => x + 1);
+      retryDirectories();
+    } catch(error) {
+      if (error.batchRegistered) {
+        setClassModal(null);
+        alert(error.message + " You can now add the class again without recreating the batch.");
+      } else {
+        alert("Class not saved: " + error.message);
+      }
+      // Re-fetch even on errors to catch a successful parent registration whose
+      // response was interrupted, and avoid trying to create the batch twice.
+      setBatchReload(x => x + 1);
+      retryDirectories();
+    } finally { setBatchBusy(false); }
+  }
+
+  async function removeClass(row) {
+    if (!selectedBatchId || !row.id || batchBusy) return;
+    if (!window.confirm("Remove " + row.className + " from this batch? Only an unused class can be removed; linked records will not be deleted.")) return;
+    setBatchBusy(true);
+    try {
+      await execute("admin.batchClasses.remove", { batchId: selectedBatchId, classId: row.id, confirm: true }, true);
+      setBatchReload(x => x + 1);
+      retryDirectories();
+    } catch(error) { alert("Class not removed: " + error.message); }
+    finally { setBatchBusy(false); }
+  }
+
+  async function linkBatchStudents(row) {
+    const count = selectedBatchRecord?.unassignedCount || 0;
+    if (!selectedBatchId || !row.id || !count || batchBusy) return;
+    if (!window.confirm("Link " + count + " currently unassigned students in this batch to " + row.className + "? Existing class assignments will not be changed.")) return;
+    setBatchBusy(true);
+    try {
+      await execute("admin.batches.linkStudents", { batchId: selectedBatchId, classId: row.id, confirm: true }, true);
+      setBatchReload(x => x + 1);
+      retryDirectories();
+    } catch(error) { alert("Students not linked: " + error.message); }
+    finally { setBatchBusy(false); }
+  }
   const studentFields = [
+    ...(!selectedDepartment ? [{
+      key: "department", label: "Department",
+      options: departments.map(item => ({ value: item.code, label: item.name + " (" + item.code + ")" }))
+    }] : []),
     { key: "name", label: "Student Name" },
-    { key: "roll", label: "Student ID / Roll Number" },
-    { key: "email", label: "Email", type: "email" },
+    { key: "roll", label: "Student ID / Roll Number", autoComplete: "off" },
+    { key: "email", label: "Email", type: "email", autoComplete: "off" },
     { key: "phone", label: "Phone Number" },
     {
       key: "parentPhone",
       label: "Parent Phone",
       required: false
     },
-    {
+    ...(!selectedClassRecord ? [{
       key: "batch",
       label: "Admission Batch",
-      options: batches.length
-        ? batches
-        : selectedBatch
-          ? [selectedBatch]
-          : [
-              "2022-2026",
-              "2023-2027",
-              "2024-2028",
-              "2025-2029",
-              "2026-2030"
-            ]
-    }
+      options: [...new Set([studentModal?.batch, ...batchRecords.map(batchLabel), "2022-2026", "2023-2027", "2024-2028", "2025-2029", "2026-2030"].filter(Boolean))]
+    }] : [])
   ];
 
   const staffFields = [
     { key: "name", label: "Staff Name" },
-    { key: "staffId", label: "Staff ID" },
-    { key: "email", label: "Email", type: "email" },
+    { key: "staffId", label: "Staff ID", autoComplete: "off" },
+    { key: "email", label: "Email", type: "email", autoComplete: "off" },
     {
       key: "phone",
       label: "Phone Number",
@@ -1924,6 +2256,21 @@ export default function AdminWorkspace({
     { key: "code", label: "Department Code" }
   ];
 
+  async function removeDepartment(department) {
+    if (departmentSaving.current || !department.id) return;
+    if (!window.confirm("Delete department " + department.name + "? Only an unused department can be removed. Linked students, staff, classes and academic records will not be deleted.")) return;
+    departmentSaving.current = true;
+    try {
+      await execute("admin.departments.remove", { departmentId: department.id, confirm: true }, true);
+      retryDepartments();
+      retryDirectories();
+    } catch(error) {
+      alert("Department not deleted: " + error.message);
+    } finally {
+      departmentSaving.current = false;
+    }
+  }
+
   function renderDepartments() {
     return (
       <section className="panel">
@@ -1937,6 +2284,7 @@ export default function AdminWorkspace({
 
           <button
             className="primary"
+            disabled={departmentStatus !== "ready"}
             onClick={() => setDepartmentModal({})}
           >
             <Plus size={17} /> Add Department
@@ -1945,39 +2293,19 @@ export default function AdminWorkspace({
 
         <div className="module-grid">
           {departments.map(department => (
-            <button
-              className="module-card"
-              key={department.id}
-              onClick={() => {
-                setSelectedDepartment(department);
-                setSelectedBatch(null);
-              }}
-              style={{
-                textAlign: "left",
-                cursor: "pointer"
-              }}
-            >
-              <div className="module-icon">
-                <Building2 size={26} />
-              </div>
-
-              <h3>{department.name}</h3>
-              <p>Department Code: {department.code}</p>
-
-              <p>
-                <strong>HOD:</strong> {department.hod || "Not assigned"}
-              </p>
-
-              <span className="muted small-text">
-                Open department <ChevronRight size={14} />
-              </span>
-            </button>
+            <DepartmentCard key={department.id} department={department}
+              onOpen={item => { setSelectedDepartment(item); setSelectedBatch(null); setSelectedClass(null); }}
+              onEdit={setDepartmentModal} onDelete={removeDepartment}/>
           ))}
-
-          {!departments.length && (
-            <p className="muted">
-              No departments have been added.
-            </p>
+          {departmentStatus === "loading" && <p className="muted" role="status">Loading departments...</p>}
+          {departmentStatus === "error" && (
+            <div role="alert">
+              <p className="muted">Could not load departments: {departmentError}</p>
+              <button className="secondary" type="button" onClick={retryDepartments}>Retry</button>
+            </div>
+          )}
+          {departmentStatus === "ready" && !departments.length && (
+            <p className="muted">No departments have been added.</p>
           )}
         </div>
       </section>
@@ -2016,21 +2344,6 @@ export default function AdminWorkspace({
         <div className="student-tile-grid">
           <button
             className="student-tile"
-            onClick={() => {
-              setActive("Department Students");
-              setSelectedBatch(null);
-            }}
-          >
-            <div className="module-icon">
-              <Users size={27} />
-            </div>
-
-            <strong>Students</strong>
-            <span>Manage department students and batches</span>
-          </button>
-
-          <button
-            className="student-tile"
             onClick={() => setActive("Department Staff")}
           >
             <div className="module-icon">
@@ -2041,75 +2354,55 @@ export default function AdminWorkspace({
             <span>Manage department staff accounts</span>
           </button>
         </div>
+        {renderBatchList()}
       </section>
     );
   }
 
-  function renderDepartmentStudents() {
-    if (!selectedBatch) {
-      return (
-        <section className="panel">
-          <div className="panel-header">
-            <div>
-              <h2>{selectedDepartment.code} · Student Batches</h2>
+  function renderBatchList() {
+    return <div className="top-gap">
+      <div className="panel-header"><div><h2>Batches</h2><p className="muted">Select a batch to manage its classes.</p></div><button className="primary" disabled={batchBusy} onClick={()=>setBatchModal({})}><Plus size={17}/> Add Batch</button></div>
+      {currentBatchCatalog.status === "loading" && <p role="status">Loading batches...</p>}
+      {currentBatchCatalog.status === "error" && <p role="alert">{currentBatchCatalog.error} <button className="secondary" onClick={()=>setBatchReload(x=>x+1)}>Retry</button></p>}
+      {currentBatchCatalog.status === "ready" && !batchRecords.length && <p className="muted">No batches found. Add a batch to get started.</p>}
+      <div className="module-grid">{batchRecords.map(batch => <AdminBatchCard
+        key={batch.id || batch.admissionBatch}
+        batch={batch}
+        busy={batchBusy}
+        onSetup={setBatchModal}
+        onOpen={id=>{setSelectedBatch(id);setSelectedClass(null);setActive("Department Classes");}}
+        onRemove={removeBatch}
+      />)}</div>
+    </div>;
+  }
 
-              <p className="muted">
-                Select an admission batch to view its students.
-              </p>
-            </div>
-
-            <button
-              className="primary"
-              onClick={() => setBatchModal(true)}
-            >
-              <Plus size={17} /> Create New Batch
-            </button>
-          </div>
-
-          <div className="module-grid">
-            {batches.map(batch => (
-              <button
-                className="module-card"
-                key={batch}
-                onClick={() => setSelectedBatch(batch)}
-                style={{ textAlign: "left" }}
-              >
-                <div className="module-icon">
-                  <School size={26} />
-                </div>
-
-                <h3>{batch.replace("-", "–")}</h3>
-
-                <p>
-                  {departmentStudents.filter(
-                    student => normalizeBatch(student.batch) === batch
-                  ).length} students
-                </p>
-
-                <span className="muted small-text">
-                  Select batch <ChevronRight size={14} />
-                </span>
-              </button>
-            ))}
-
-            {!batches.length && (
-              <p className="muted">
-                No batches found. Create a new batch to get started.
-              </p>
-            )}
-          </div>
-        </section>
-      );
+  function renderBatchClasses() {
+    if (!selectedBatchRecord) {
+      return <section className="panel"><p role="status">{currentBatchCatalog.status === "loading" ? "Loading batch..." : "Select a valid batch to continue."}</p></section>;
     }
-
-    const rows = departmentStudents.filter(
-      student => normalizeBatch(student.batch) === selectedBatch
-    );
-
+    return <AdminBatchClassesPanel department={selectedDepartment} batch={selectedBatchRecord}
+      catalogue={currentClassCatalog} busy={batchBusy}
+      onAdd={()=>setClassModal({})} onRetry={()=>setBatchReload(x=>x+1)}
+      onOpenClass={id=>{setSelectedClass(id);setActive("Department Students");}}
+      onEditClass={setClassModal} onRemoveClass={removeClass} onLink={linkBatchStudents}/>;
+  }
+  function renderDepartmentStudents() {
+    const roster = batchRoster.key === rosterKey ? batchRoster : { status: "loading", students: [] };
+    if (!selectedClassRecord || !selectedBatchRecord || roster.status !== "ready") {
+      return <section className="panel">
+        {roster.status === "error" ? <p role="alert">{roster.error} <button className="secondary" onClick={()=>setBatchReload(x=>x+1)}>Retry</button></p> : <p role="status">Loading class students...</p>}
+      </section>;
+    }
+    const rows = roster.students.map(row => ({
+      id: row.$id, name: row.full_name, roll: row.roll_number, email: row.email,
+      phone: row.phone || "", parentPhone: row.parent_phone || "", departmentId: row.department_id,
+      department: selectedDepartment.code, batch: selectedBatchLabel, classId: row.class_id,
+      accountStatus: row.account_status
+    }));
     return (
-      <AdminTable
-        title={`${selectedDepartment.code} · ${selectedBatch.replace("-", "–")}`}
-        description="Manage student accounts in this admission batch."
+      <><div className="modal-actions"><button className="secondary" disabled={!selectedClassRecord.isActive || selectedClassRecord.legacy} onClick={()=>setExcelImportOpen("class")}><FileSpreadsheet size={16}/> Import Students from Excel</button></div><AdminTable
+        title={`${selectedClassRecord.className} · ${selectedBatchLabel}`}
+        description="Manage student accounts in this class."
         rows={rows}
         columns={[
           { key: "name", label: "Name" },
@@ -2117,27 +2410,16 @@ export default function AdminWorkspace({
           { key: "email", label: "Email" },
           { key: "phone", label: "Phone" }
         ]}
-        onAdd={() => setStudentModal({ batch: selectedBatch })}
+        onAdd={() => setStudentModal({ batch: selectedBatchLabel, classId: selectedClassRecord.id })}
         onView={setDetailStudent}
         onEdit={setStudentModal}
         onDelete={removeStudent}
         selectable
-        onBulkDelete={ids => askDelete(
-          ids,
-          selectedIds => setStudents(old =>
-            old.filter(item => !selectedIds.includes(item.id))
-          )
-        )}
+        onBulkDelete={ids => askDelete(ids, "student")}
         extraActions={row => (
-          <button
-            className="icon-button"
-            title="Generate temporary password"
-            onClick={() => generatePassword(row, "Student")}
-          >
-            <KeyRound size={17} />
-          </button>
+          <button className="icon-button" title="Generate temporary password" onClick={() => generatePassword(row, "Student")}><KeyRound size={17}/></button>
         )}
-      />
+      /></>
     );
   }
 
@@ -2158,12 +2440,7 @@ export default function AdminWorkspace({
         onEdit={setStaffModal}
         onDelete={removeStaff}
         selectable
-        onBulkDelete={ids => askDelete(
-          ids,
-          selectedIds => setStaff(old =>
-            old.filter(item => !selectedIds.includes(item.id))
-          )
-        )}
+        onBulkDelete={ids => askDelete(ids, "staff")}
         extraActions={row => (
           <button
             className="icon-button"
@@ -2200,7 +2477,10 @@ export default function AdminWorkspace({
           <div className="student-tile-grid">
             {[
               ["Departments", Building2],
-              ["Notices", Megaphone]
+              ["Notices", Megaphone],
+              ["Notifications", Bell],
+              ["Complaint Box", MessageSquare],
+              ["Settings", Settings]
             ].map(([name, Icon]) => (
               <button
                 className="student-tile"
@@ -2216,20 +2496,7 @@ export default function AdminWorkspace({
               </button>
             ))}
 
-            <button
-              className="student-tile"
-              onClick={() => setExcelImportOpen(true)}
-            >
-              <div className="module-icon">
-                <FileSpreadsheet size={27} />
-              </div>
-
-              <strong>Import Students from Excel</strong>
-
-              <span>
-                Upload a spreadsheet and automatically assign departments and batches
-              </span>
-            </button>
+            <AdminHomeImportTile onOpen={()=>setExcelImportOpen("global")} />
           </div>
 
           <div className="section-heading">
@@ -2267,8 +2534,16 @@ export default function AdminWorkspace({
       return renderSelectedDepartment();
     }
 
+    if (active === "Department Classes" && selectedDepartment) {
+      return renderBatchClasses();
+    }
+
     if (active === "Department Students" && selectedDepartment) {
       return renderDepartmentStudents();
+    }
+
+    if (active === "Academic Setup" && selectedDepartment) {
+      return <AcademicSetup department={selectedDepartment} staff={staff} students={students} onRefreshDirectory={retryDirectories} />;
     }
 
     if (active === "Department Staff" && selectedDepartment) {
@@ -2292,12 +2567,7 @@ export default function AdminWorkspace({
           onEdit={setStudentModal}
           onDelete={removeStudent}
           selectable
-          onBulkDelete={ids => askDelete(
-            ids,
-            selectedIds => setStudents(old =>
-              old.filter(item => !selectedIds.includes(item.id))
-            )
-          )}
+          onBulkDelete={ids => askDelete(ids, "student")}
           extraActions={row => (
             <button
               className="icon-button"
@@ -2328,12 +2598,7 @@ export default function AdminWorkspace({
           onEdit={setStaffModal}
           onDelete={removeStaff}
           selectable
-          onBulkDelete={ids => askDelete(
-            ids,
-            selectedIds => setStaff(old =>
-              old.filter(item => !selectedIds.includes(item.id))
-            )
-          )}
+          onBulkDelete={ids => askDelete(ids, "staff")}
           extraActions={row => (
             <button
               className="icon-button"
@@ -2359,12 +2624,11 @@ export default function AdminWorkspace({
 
     if (active === "Notifications") {
       return (
-        <AdminNotifications
-          events={events}
-          setEvents={setEvents}
-        />
+        <AdminNotifications revision={activityRevision} />
       );
     }
+
+    if (active === "Complaint Box") return <ComplaintBox role="Admin" />;
 
     if (active === "Settings") {
       return (
@@ -2409,14 +2673,26 @@ export default function AdminWorkspace({
           </div>
         )}
 
+        {directoryStatus === "error" && (
+          <section className="panel" role="alert">
+            <p>Could not load student/staff records: {directoryError}</p>
+            <button type="button" className="secondary" onClick={retryDirectories}>Retry</button>
+          </section>
+        )}
+        {directoryStatus === "loading" && <p className="muted" role="status">Loading student and staff records...</p>}
+        <p className="muted small-text" role="status">
+          {registrationReady ? "Account registration API connected." : "Registration API is not confirmed yet."}
+        </p>
+        {noticeError && <p className="muted" role="alert">Could not load notices: {noticeError}</p>}
         {content()}
       </main>
 
       {excelImportOpen && (
-        <ExcelStudentImport
-          departments={departments}
-          students={students}
-          onClose={() => setExcelImportOpen(false)}
+        <ExcelImportFlow key={excelImportOpen}
+          departments={departments} departmentStatus={departmentStatus} departmentError={departmentError}
+          students={students} preselectedScope={excelImportOpen === "class" ? classScope : null}
+          busy={savingAccount} onRetryDepartments={retryDepartments}
+          onClose={() => { if (!savingAccount) setExcelImportOpen(false); }}
           onImport={importStudents}
         />
       )}
@@ -2431,39 +2707,9 @@ export default function AdminWorkspace({
           fields={departmentFields}
           initial={departmentModal}
           onClose={() => setDepartmentModal(null)}
-          onSave={values => {
-            if (departmentModal.id) {
-              setDepartments(old => old.map(item =>
-                item.id === departmentModal.id
-                  ? { ...item, ...values }
-                  : item
-              ));
-
-              if (selectedDepartment?.id === departmentModal.id) {
-                setSelectedDepartment(old => ({
-                  ...old,
-                  ...values
-                }));
-              }
-            } else {
-              setDepartments(old => [
-                ...old,
-                {
-                  id: Date.now(),
-                  ...values,
-                  hod: "Not assigned"
-                }
-              ]);
-            }
-
-            addEvent(
-              `${departmentModal.id ? "Updated" : "Added"} department ${values.code}`
-            );
-
-            setDepartmentModal(null);
-          }}
-        />
-      )}
+          onSave={async values => { if (departmentSaving.current) return; departmentSaving.current = true; try { const { department: row } = await execute("admin.departments.save", { id: departmentModal.id || undefined, departmentName: values.name, departmentCode: values.code, description: departmentModal.description || "", isActive: departmentModal.is_active ?? true }, true); const saved = { ...row, id: row.$id, name: row.department_name, code: row.department_code, hod: departmentModal.hod || (row.hod_staff_id ? "Assigned" : "Not assigned") }; setDepartments(old => departmentModal.id ? old.map(item => item.id === saved.id ? saved : item) : [...old, saved]); if (selectedDepartment?.id === saved.id) setSelectedDepartment(saved); addEvent(`${departmentModal.id ? "Updated" : "Added"} department ${saved.code}`); setDepartmentModal(null); } catch (error) { alert(`Could not save department: ${error.message}`); } finally { departmentSaving.current = false; } }}
+              />
+              )}
 
       {studentModal && (
         <AdminModal
@@ -2476,11 +2722,20 @@ export default function AdminWorkspace({
           initial={{
             ...studentModal,
             batch: normalizeBatch(
-              studentModal.batch || selectedBatch
+              studentModal.batch || selectedBatchLabel
             )
           }}
-          onClose={() => setStudentModal(null)}
-          onSave={saveStudent}
+          onClose={() => { if (!savingAccount && !studentIdentityTarget) setStudentModal(null); }}
+          onSave={saveStudent} busy={savingAccount || Boolean(studentIdentityTarget)}
+        />
+      )}
+
+      {studentIdentityTarget && studentModal && (
+        <AcademicIdentityConfirm
+          values={studentIdentityTarget}
+          busy={savingAccount}
+          onCancel={() => { if (!accountSaving.current) setStudentIdentityTarget(null); }}
+          onConfirm={password => saveStudent(studentIdentityTarget, password)}
         />
       )}
 
@@ -2493,8 +2748,18 @@ export default function AdminWorkspace({
           }
           fields={staffFields}
           initial={staffModal}
-          onClose={() => setStaffModal(null)}
-          onSave={saveStaff}
+          onClose={() => { if (!savingAccount && !staffIdentityTarget) setStaffModal(null); }}
+          onSave={saveStaff} busy={savingAccount || Boolean(staffIdentityTarget)}
+        />
+      )}
+
+      {staffIdentityTarget && staffModal && (
+        <AcademicIdentityConfirm
+          role="staff"
+          values={staffIdentityTarget}
+          busy={savingAccount}
+          onCancel={() => { if (!accountSaving.current) setStaffIdentityTarget(null); }}
+          onConfirm={password => saveStaff(staffIdentityTarget, password)}
         />
       )}
 
@@ -2506,35 +2771,57 @@ export default function AdminWorkspace({
               key: "hod",
               label: "HOD Name or Staff ID",
               required: true,
-              placeholder: "Enter HOD name or registered Staff ID"
+              options: staff.filter(item => item.departmentId === hodModal.id && item.accountStatus === "active")
+                .map(item => ({ value: item.id, label: item.name + " (" + item.staffId + ")" }))
             }
           ]}
-          initial={hodModal}
+          initial={{ ...hodModal, hod: hodModal.hod_staff_id || "" }}
           onClose={() => setHodModal(null)}
-          onSave={values => {
-            setDepartments(old => old.map(item =>
-              item.id === hodModal.id
-                ? { ...item, hod: values.hod }
-                : item
-            ));
-
-            if (selectedDepartment?.id === hodModal.id) {
-              setSelectedDepartment(old => ({
-                ...old,
-                hod: values.hod
-              }));
-            }
-
-            addEvent(`HOD updated for ${hodModal.code}`);
-            setHodModal(null);
+          onSave={async values => {
+            if (departmentSaving.current) return;
+            const member = staff.find(item => item.id === values.hod && item.departmentId === hodModal.id);
+            if (!member) { alert("Select an active staff member from this department."); return; }
+            departmentSaving.current = true;
+            try {
+              const { department: row } = await execute("admin.departments.assignHod", {
+                departmentId: hodModal.id, staffId: member.id
+              }, true);
+              const saved = { ...row, id: row.$id, name: row.department_name, code: row.department_code, hod: member.name };
+              setDepartments(old => old.map(item => item.id === saved.id ? saved : item));
+              if (selectedDepartment?.id === saved.id) setSelectedDepartment(saved);
+              addEvent("HOD updated for " + saved.code);
+              setHodModal(null);
+            } catch (error) {
+              alert("Could not assign HOD: " + error.message);
+            } finally { departmentSaving.current = false; }
           }}
         />
       )}
 
       {batchModal && selectedDepartment && (
         <CreateBatchModal
-          onClose={() => setBatchModal(false)}
-          onCreate={createBatch}
+          onClose={() => {if (!batchBusy) setBatchModal(false);}}
+          initial={batchModal}
+          onCreate={saveBatch}
+          busy={batchBusy}
+        />
+      )}
+
+      {classModal && selectedBatchRecord && (
+        selectedBatchRecord.legacy && !selectedBatchId ?
+        <LegacyClassCreateModal
+          batch={selectedBatchRecord}
+          busy={batchBusy}
+          onClose={() => { if (!batchBusy) setClassModal(null); }}
+          onCreate={saveClass}
+        /> :
+        <AdminModal
+          title={classModal.id ? "Edit Class" : "Add Class"}
+          fields={[{ key: "className", label: "Class Name", placeholder: "CSE A" }]}
+          initial={classModal}
+          onClose={() => { if (!batchBusy) setClassModal(null); }}
+          onSave={saveClass}
+          busy={batchBusy}
         />
       )}
 
@@ -2646,9 +2933,12 @@ export default function AdminWorkspace({
       {deleteTarget && (
         <AdminPasswordConfirm
           count={deleteTarget.ids.length}
+          serverVerified
+          cascadeStudent={deleteTarget.role === "student"}
+          staffRemoval={deleteTarget.role === "staff"}
+          busy={deletingAccounts}
           onCancel={() => {
-            setDeleteTarget(null);
-            setDeleteAction(null);
+            if (!accountDeleteInFlight.current) setDeleteTarget(null);
           }}
           onConfirm={confirmBulkDelete}
         />
@@ -2660,15 +2950,15 @@ export default function AdminWorkspace({
 /* Temporary password display and expiry countdown */
 
 function TemporaryPasswordModal({ data, onClose }) {
-  const [remaining, setRemaining] = useState(
-    Math.max(0, Math.ceil((data.expiresAt - Date.now()) / 1000))
-  );
+  const [remaining, setRemaining] = useState(0);
 
   useEffect(() => {
+    const updateRemaining = () => {
+      setRemaining(Math.max(0, Math.ceil((data.expiresAt - Date.now()) / 1000)));
+    };
+    updateRemaining();
     const timer = setInterval(() => {
-      setRemaining(
-        Math.max(0, Math.ceil((data.expiresAt - Date.now()) / 1000))
-      );
+      updateRemaining();
     }, 1000);
 
     return () => clearInterval(timer);
@@ -2728,7 +3018,7 @@ function TemporaryPasswordModal({ data, onClose }) {
         </p>
 
         <p className="muted small-text">
-          Frontend preview only. The countdown is displayed in this browser, but it does not enforce login expiry. The backend must generate, store, validate and expire temporary passwords securely.
+          The secure backend enforces the expiry and one-time use. Share this password privately with the account holder.
         </p>
 
         <div className="modal-actions">

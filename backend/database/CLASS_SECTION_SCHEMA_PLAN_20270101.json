@@ -1,0 +1,40 @@
+{
+  "version": "edutrack-batch-class-sections-v1",
+  "databaseId": "edutrack_db",
+  "addColumns": [
+    {
+      "table": "classes",
+      "key": "parent_batch_id",
+      "type": "varchar",
+      "size": 36,
+      "required": false
+    },
+    {
+      "table": "classes",
+      "key": "section_key",
+      "type": "varchar",
+      "size": 100,
+      "required": false
+    }
+  ],
+  "addIndexes": [
+    {
+      "table": "classes",
+      "key": "idx_classes_parent_batch",
+      "type": "key",
+      "columns": [
+        "parent_batch_id"
+      ]
+    },
+    {
+      "table": "classes",
+      "key": "idx_class_section_unique",
+      "type": "unique",
+      "columns": [
+        "parent_batch_id",
+        "section_key"
+      ]
+    }
+  ],
+  "safety": "Additive only. Keep existing canonical class IDs/admission_batch values and linked records unchanged. Verify nullable index behavior with isolated synthetic test before deployment. Do not migrate existing rows or modify permissions."
+}

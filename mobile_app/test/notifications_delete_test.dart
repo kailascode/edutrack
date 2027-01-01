@@ -1,0 +1,49 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mobile_app/edutrack_api.dart';
+import 'package:mobile_app/main.dart';
+import 'package:mobile_app/staff_workspace.dart';
+
+void main(){
+  tearDown(()=>EduTrackApi.debugRequestOverride=null);
+  for(final role in ['Staff','Student']){
+    testWidgets('$role can delete own notifications with fresh password and server-confirmed result',(tester)async{
+      tester.view.physicalSize=const Size(430,1000);tester.view.devicePixelRatio=1;
+      addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);
+      final now=DateTime.now().toIso8601String();
+      var rows=[{r'$id':'n1','title':'Fixture one','message':'Message one',r'$createdAt':now},{r'$id':'n2','title':'Fixture two','message':'Message two',r'$createdAt':now}];
+      final saved=<Map<String,dynamic>>[];
+      EduTrackApi.debugRequestOverride=(action,payload)async{
+        switch(action){
+          case 'staff.classes.list':return {'classes':[]};
+          case 'staff.assignments.list':return {'assignments':[]};
+          case 'staff.notices.list':case 'student.notices.list':return {'notices':[]};
+          case 'staff.materials.list':case 'student.materials.list':return {'materials':[],'subjects':[]};
+          case 'student.dashboard':return {'summary':{}};
+          case 'student.attendance.get':return {'records':[],'subjectStats':[]};
+          case 'student.assignments.list':return {'pending':[],'submitted':[],'graded':[]};
+          case 'notifications.list':return {'notifications':rows};
+          case 'notifications.delete':
+            expect(payload['confirmPassword'],'newly-entered-fixture');saved.add(payload);rows=rows.where((r)=>!(payload['ids'] as List).contains(r[r'$id'])).toList();return {'deletedCount':(payload['ids'] as List).length};
+          default:throw StateError('Unexpected $action');
+        }
+      };
+      Future<void> tap(Finder f)async{await tester.ensureVisible(f);await tester.tap(f);await tester.pumpAndSettle();}
+      final Widget home=role=='Staff'?StaffWorkspaceScreen(staffId:'fixture',initialPassword:'old-fixture',onPasswordChanged:(_){},onLogout:(){}):const DashboardScreen(role:'Student');
+      await tester.pumpWidget(MaterialApp(home:home));await tester.pumpAndSettle();
+      final tile=find.descendant(of:find.byType(GridView),matching:find.text('Notifications'));
+      if(tile.evaluate().isNotEmpty){await tap(tile.first);}else{await tap(find.text('Notifications').first);}
+      expect(find.text('Message one'),findsOneWidget);
+      if(role=='Staff'){await tester.longPress(find.text('Message one'));await tester.pumpAndSettle();}
+      await tap(find.text('Select All'));
+      await tap(find.text('Delete Selected'));
+      expect(find.text('Delete Notifications'),findsOneWidget);
+      await tester.enterText(find.descendant(of:find.byType(AlertDialog),matching:find.byType(TextField)),'newly-entered-fixture');
+      await tap(find.text('Confirm Delete'));
+      expect(saved.length,1);expect((saved.single['ids'] as List).toSet(),{'n1','n2'});
+      expect(rows,isEmpty);expect(find.text('Message one'),findsNothing);expect(find.text('Message two'),findsNothing);
+      expect(tester.takeException(),isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+}
