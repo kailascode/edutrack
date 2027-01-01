@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_app/edutrack_api.dart';
@@ -68,6 +69,30 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('student-ai-question')), findsNothing);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Chat composer stays anchored and pending message is visible while awaiting reply', (tester) async {
+    final pending=Completer<Map<String,dynamic>>();
+    EduTrackApi.debugRequestOverride=(action,payload)=>pending.future;
+    await mountChat(tester);
+    await consent(tester);
+    final input=find.byKey(const Key('student-ai-question'));
+    final history=find.byKey(const Key('student-ai-history'));
+    final before=tester.getBottomLeft(input);
+    await tester.enterText(input,'Explain arrays');
+    await tester.pump();
+    await tester.tap(find.widgetWithText(FilledButton,'Send'));
+    await tester.pump();
+    expect(find.text('Thinking…'),findsOneWidget);
+    expect(find.text('Explain arrays'),findsWidgets);
+    expect(history,findsOneWidget);
+    expect(tester.getBottomLeft(input).dy,closeTo(before.dy,1));
+    pending.complete({'reply':List.filled(80,'Study answer').join(' '),'truncated':false});
+    await tester.pumpAndSettle();
+    expect(find.text('Thinking…'),findsNothing);
+    expect(input,findsOneWidget);
+    expect(tester.getBottomLeft(input).dy,closeTo(before.dy,1));
+    expect(tester.takeException(),isNull);
   });
 
   testWidgets('Student AI unavailable and shared provider quota are shown safely', (tester) async {
