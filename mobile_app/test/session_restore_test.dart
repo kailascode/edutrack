@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_app/main.dart';
@@ -12,6 +13,11 @@ class RestoreFixture extends LoginAuth {
   @override Future<Map<String,dynamic>?> restoreSession()async{restored++;return profile;}
   @override Future<void> signOut()async{signedOut++;profile=null;}
   @override Future<Map<String,dynamic>> signIn(String id,String password)async{manualSignIn++;throw StateError('No manual login expected');}
+}
+class DelayedRestoreFixture extends RestoreFixture {
+  DelayedRestoreFixture():super(null);
+  final pending=Completer<Map<String,dynamic>?>();
+  @override Future<Map<String,dynamic>?> restoreSession(){restored++;return pending.future;}
 }
 void main(){
  tearDown(()=>EduTrackApi.debugRequestOverride=null);
@@ -44,6 +50,22 @@ void main(){
    await t.pumpWidget(const SizedBox.shrink());
   });
  }
+ testWidgets('Startup waits on a splash, never flashing the login form for a valid session',(t)async{
+  EduTrackApi.debugRequestOverride=mock;
+  final auth=DelayedRestoreFixture();
+  await t.pumpWidget(MaterialApp(home:LoginScreen(auth:auth,restoreOnStart:true)));
+  await t.pump(const Duration(milliseconds:500));
+  expect(find.text('Checking saved session'),findsOneWidget);
+  expect(find.byType(TextField),findsNothing);
+  expect(find.text('Sign In'),findsNothing);
+  auth.pending.complete({'loginId':'fixture','role':'student','isActive':true,'mustChangePassword':false});
+  await t.pump();await t.pump(const Duration(milliseconds:100));
+  expect(find.text('Sign In'),findsNothing);
+  await t.pumpAndSettle();
+  expect(find.byType(DashboardScreen),findsOneWidget);
+  expect(auth.manualSignIn,0);
+  await t.pumpWidget(const SizedBox.shrink());
+ });
  testWidgets('Expired saved session leaves login form visible',(t)async{
   final auth=RestoreFixture(null);await t.pumpWidget(MaterialApp(home:LoginScreen(auth:auth,restoreOnStart:true)));await t.pumpAndSettle();
   expect(find.text('Sign In'),findsOneWidget);expect(auth.manualSignIn,0);

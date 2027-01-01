@@ -102,6 +102,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
   Future<void> _restoreExistingSession()async{
     if(!mounted)return;
+    var openedWorkspace=false;
     try{
       final profile=await widget.auth.restoreSession();
       if(!mounted||profile==null)return;
@@ -113,8 +114,11 @@ class _LoginScreenState extends State<LoginScreen> {
       }
       final role=actual![0].toUpperCase()+actual.substring(1);
       _openWorkspace(role,id,'');
+      openedWorkspace=true;
     }catch(_){if(mounted)await _clearLoginSession();}
-    finally{if(mounted)setState(()=>_restoring=false);}
+    // Keep the loading screen until the successful replacement route disposes
+    // this screen. Otherwise the login form flashes during the transition.
+    finally{if(mounted&&!openedWorkspace)setState(()=>_restoring=false);}
   }
 
   void _openWorkspace(String role,String verifiedId,String enteredPassword){
@@ -279,6 +283,22 @@ class _LoginScreenState extends State<LoginScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if(_restoring){
+      return const Scaffold(
+        body:SafeArea(child:Center(child:Column(
+          mainAxisSize:MainAxisSize.min,
+          children:[
+            Icon(Icons.school_rounded,color:primaryColor,size:64),
+            SizedBox(height:16),
+            Text('EduTrack',style:TextStyle(fontSize:28,fontWeight:FontWeight.bold,color:primaryColor)),
+            SizedBox(height:24),
+            CircularProgressIndicator(color:primaryColor),
+            SizedBox(height:16),
+            Text('Checking saved session'),
+          ],
+        ))),
+      );
+    }
     return Scaffold(
       body: SafeArea(
         child: Center(
