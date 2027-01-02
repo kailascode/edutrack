@@ -1,3 +1,4 @@
+import { recordMaterialOpen } from './material-viewers.js';
 import { stageAcademicPublication, deliverAcademicPublication } from './academic-notifications.js';
 import { ID, Query } from 'node-appwrite';
 import { createHash, randomBytes } from 'node:crypto';
@@ -249,7 +250,7 @@ export function createTransferHandlers(authorize) {
     },
     info:async(ctx,caller,b)=>{const {a,revision}=await downloadMeta(ctx,caller,b,authorize);return {fileName:a.file_name,mimeType:a.entity_type==='complaint'?complaintAttachmentPublic(a).mimeType:a.mime_type,sizeBytes:a.file_size,transferMode:revision?'chunked':'inline',revision,chunkBytes:DOWNLOAD_CHUNK};},
     download:async(ctx,caller,b)=>{
-      const {a,revision}=await downloadMeta(ctx,caller,b,authorize);
+      const {a,revision,entity}=await downloadMeta(ctx,caller,b,authorize);
       if(!revision) throw new HttpError(400,'Use the secure inline download for this attachment.');
       if(b.revision!==revision||!Number.isInteger(b.offset)||b.offset<0||b.offset>=a.file_size||b.offset%DOWNLOAD_CHUNK!==0) throw conflict('Download changed or invalid offset.');
       const end=Math.min(a.file_size-1,b.offset+DOWNLOAD_CHUNK-1);
@@ -261,7 +262,8 @@ export function createTransferHandlers(authorize) {
         if(start!==b.offset)bytes=bytes.subarray(1);
       }
       if(bytes.length!==end-b.offset+1)throw conflict('Unexpected download length.');
-      return {base64:bytes.toString('base64'),offset:b.offset,revision};
+      const tracked=b.recordMaterialOpen===true && b.offset===0 && caller.role==='student' && a.entity_type==='study_material'?await recordMaterialOpen(ctx,caller,entity,a):undefined;
+      return {base64:bytes.toString('base64'),offset:b.offset,revision,...(tracked!==undefined?{materialOpenRecorded:tracked}:{})};
     },
   };
 }
@@ -275,7 +277,7 @@ async function downloadMeta(ctx,caller,b,authorize) {
   if(a.entity_type!=='study_material'&&(!['notice','complaint'].includes(a.entity_type)||a.file_size<=DOWNLOAD_CHUNK)){if(a.file_size>DOWNLOAD_CHUNK)throw conflict('This attachment exceeds the inline limit.');return {a,revision:null};}
   const m=await storageMeta(ctx,{file_id:a.file_id});
   checkMeta(m,a,true);
-  return {a,revision:sha256Hex([a.$id,a.file_id,a.file_size,m.signature,m.$updatedAt].join('|'))};
+  return {a,entity,revision:sha256Hex([a.$id,a.file_id,a.file_size,m.signature,m.$updatedAt].join('|'))};
 }
 async function readRange(ctx,a,start,end){
   if(ctx.readStorageRange)return Buffer.from(await ctx.readStorageRange(a,start,end));

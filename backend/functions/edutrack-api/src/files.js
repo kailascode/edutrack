@@ -1,3 +1,4 @@
+import { recordMaterialOpen } from './material-viewers.js';
 import { deliverAcademicPublication } from './academic-notifications.js';
 import { authorizeComplaint, assertComplaintSlot, registerComplaintAttachment, complaintAttachmentPublic, validateComplaintAttachment } from './complaints.js';
 import { assertNoticeNotDeleting, registerNoticeAttachment } from './notice-mutations.js';
@@ -172,7 +173,12 @@ export async function handleFilesDownload(ctx, caller, body) {
   if (row.bucket_id !== BUCKET_ID || Number(row.file_size) > MAX_INLINE_BYTES) throw new HttpError(400, 'File is not available through the secure inline download.');
   const data = Buffer.from(await ctx.storage.getFileDownload({ bucketId: BUCKET_ID, fileId: row.file_id }));
   if (data.length > MAX_INLINE_BYTES) throw new HttpError(400, 'File is too large.');
-  return { fileName: row.file_name, mimeType: row.entity_type==='complaint'?complaintAttachmentPublic(row).mimeType:row.mime_type, base64: data.toString('base64') };
+  let materialOpenRecorded;
+  if(body.recordMaterialOpen===true&&caller.role==='student'&&row.entity_type==='study_material'){
+    if(!data.length||data.length!==row.file_size)throw new HttpError(409,'Material retrieval is incomplete.');
+    materialOpenRecorded=await recordMaterialOpen(ctx,caller,entity,row);
+  }
+  return { fileName: row.file_name, mimeType: row.entity_type==='complaint'?complaintAttachmentPublic(row).mimeType:row.mime_type, base64: data.toString('base64'), ...(materialOpenRecorded!==undefined?{materialOpenRecorded}:{}) };
 }
 
 export async function handleFilesDelete(ctx, caller, body) {

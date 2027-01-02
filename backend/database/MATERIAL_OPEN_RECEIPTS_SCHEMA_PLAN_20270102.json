@@ -1,0 +1,33 @@
+{
+  "reviewOnly": true,
+  "databaseId": "edutrack_db",
+  "table": {
+    "id": "material_open_receipts",
+    "name": "Private Study Material Open Receipts",
+    "rowSecurity": true,
+    "permissions": [],
+    "columns": [
+      {"key":"material_id","type":"varchar","size":36,"required":true},
+      {"key":"student_id","type":"varchar","size":36,"required":true},
+      {"key":"class_id","type":"varchar","size":36,"required":true},
+      {"key":"first_opened_at","type":"datetime","required":true},
+      {"key":"last_opened_at","type":"datetime","required":true}
+    ],
+    "indexes": [
+      {"key":"material_student","type":"unique","columns":["material_id","student_id"],"orders":["ASC","ASC"]},
+      {"key":"material_class","type":"key","columns":["material_id","class_id"],"orders":["ASC","ASC"]},
+      {"key":"material_id","type":"key","columns":["material_id"],"orders":["ASC"]},
+      {"key":"student_id","type":"key","columns":["student_id"],"orders":["ASC"]}
+    ]
+  },
+  "authorization": "No row or table client permissions, active authenticated server-side access only. Student receipt written only when authorized attachment data is fetched and checked, inline or first chunk, and the updated client sends explicit boolean recordMaterialOpen:true after showing the disclosure. Staff report limited to owned material and current class subject assignment and current active linked-account roster.",
+  "migration": [
+    "Obtain explicit production migration and activation approval. Inspect table existence and permissions without reading real student activity or records.",
+    "Create new private table only if absent (rowSecurity true, permissions []). Refuse changing any mismatched existing table. Existing schema and storage remain untouched.",
+    "Create exact additive required columns, wait for available, then create exact indexes and wait for available; verify definitions and privileges, no public or client read/write.",
+    "Deploy tested edutrack-api code only after schema verification. No historical inference or backfill. Existing files can be tracked on subsequent first retrievals from updated clients. Legacy clients without the explicit marker remain unchanged and are not tracked. Publish disclosure and website/app features as coordinated rollout.",
+    "No collection of contents, attachment filenames, authentication secrets, device, location or IP; only material/student/class identifiers plus server receipt timestamps. Records are removed by material or student deletion; current class report excludes transferred/inactive/deleted students."
+  ],
+  "rollback": "Roll back code to prior deployment if needed, retain private schema and receipts for explicit review. Do not expose or delete them automatically. If receipt tracking is temporarily unavailable, otherwise valid material retrieval continues. Staff report fails rather than fabricating a roster status if its private receipt table cannot be read.",
+  "limitations": "The event is an actual successful server-side data retrieval, not proof the student read or understood the material, or that bytes ultimately reached the device. For chunked transfers only the first data chunk at offset zero records the open; metadata requests do not. Only explicitly marked new-client requests are tracked. Not viewed means no recorded open since tracking started, not absence of earlier access or a retrieval whose receipt could not be saved."
+}

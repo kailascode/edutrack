@@ -2,6 +2,7 @@
 import AdminWorkspace from "./AdminWorkspace";
 import StudentAIChat from "./StudentAIChat";
 import MaterialPreview from "./MaterialPreview.jsx";
+import MaterialViewers from "./MaterialViewers.jsx";
 import ComplaintBox from "./ComplaintBox.jsx";
 import { unreadCount, readVisibleNotifications } from "./notificationRead.js";
 import { MANAGED_LIST_BATCH_LIMIT, canManageListItem, visibleManagedSelection, staffNoticeInfo } from "./managedListSelection.js";
@@ -467,8 +468,8 @@ function PasswordConfirmModal({ count, onCancel, onConfirm }) {
   );
 }
 
-async function downloadMaterial(item, file) {
-  try { await downloadPrivateAttachment(file?.attachmentId); }
+async function downloadMaterial(item, file, recordMaterialOpen=false) {
+  try { await downloadPrivateAttachment(file?.attachmentId,{recordMaterialOpen}); }
   catch (error) { alert("Could not download attachment: " + error.message); }
 }
 function formatFileSize(bytes) {
@@ -489,6 +490,8 @@ export function StaffListManager({
   allowAdd = true,
   allowDownload = false,
   allowPreview = false,
+  allowViewers = false,
+  discloseMaterialTracking = false,
   readOnly = false,
   onSubmitAssignment,
   classes = [],
@@ -499,6 +502,7 @@ export function StaffListManager({
 }) {
   const [selected, setSelected] = useState([]);
   const [previewFile, setPreviewFile] = useState(null);
+  const [viewerMaterial, setViewerMaterial] = useState(null);
   const [showForm, setShowForm] = useState(false);
   const [search, setSearch] = useState("");
   const [newTitle, setNewTitle] = useState("");
@@ -605,6 +609,8 @@ export function StaffListManager({
           </button>
         )}
       </div>
+
+      {discloseMaterialTracking && <p className="muted small-text material-tracking-notice">Opening or downloading Study Material files may be recorded and visible to the uploading staff member for your class.</p>}
 
       {allowAdd && showForm && (
         <form className="inline-add-form" onSubmit={addItem}>
@@ -737,7 +743,7 @@ export function StaffListManager({
                       </div>
                       <div className="managed-file-actions">
                         {allowPreview && <button type="button" className="secondary" onClick={()=>setPreviewFile(file)} disabled={!file.attachmentId} aria-label={`View ${file.name}`}>View</button>}
-                        <button type="button" className="secondary" onClick={() => downloadMaterial(item, file)} aria-label={`Download ${file.name}`} disabled={!file.attachmentId}>
+                        <button type="button" className="secondary" onClick={() => downloadMaterial(item, file, discloseMaterialTracking)} aria-label={`Download ${file.name}`} disabled={!file.attachmentId}>
                           <Download size={16} /> Download
                         </button>
                       </div>
@@ -747,13 +753,14 @@ export function StaffListManager({
               )}
               {allowDownload && !item.files?.length && (
                 <div className="managed-file-actions">
-                  <button type="button" className="secondary" onClick={() => downloadMaterial(item)}><Download size={16} /> Download</button>
+                  <button type="button" className="secondary" onClick={() => downloadMaterial(item, undefined, discloseMaterialTracking)}><Download size={16} /> Download</button>
                 </div>
               )}
             </div>
 
             {((onSubmitAssignment && item.canSubmit) || canManageListItem(item,readOnly)) && <div className="staff-managed-controls">
               {onSubmitAssignment && item.canSubmit && <button className="secondary" onClick={() => onSubmitAssignment(item)}>Submit work</button>}
+              {allowViewers && title === "Study Materials" && canManageListItem(item,readOnly) && <button type="button" className="icon-button material-viewers-button" aria-label={`View student opening status for ${item.title}`} disabled={mutationBusy} onClick={()=>setViewerMaterial(item)}><Eye size={20}/></button>}
               {onRename && canManageListItem(item,readOnly) && <button type="button" className="secondary" disabled={mutationBusy} onClick={() => { setRenameTarget(item); setRenameTitle(item.title); }}><Edit size={16} /> Edit Name</button>}
               {canManageListItem(item,readOnly) && <button type="button" className={personalAction === "restore" ? "secondary" : "icon-button danger-text"} aria-label={`${personalAction === "restore" ? "Restore" : personalAction === "hide" ? "Remove" : "Delete"} ${item.title}`} aria-description={personalAction === "hide" ? "Remove from My List" : undefined} disabled={mutationBusy} onClick={() => requestDelete([item.id])}>{personalAction === "restore" ? "Restore" : <Trash2 size={17} />}</button>}
             </div>}
@@ -762,7 +769,8 @@ export function StaffListManager({
         {filtered.length === 0 && <p className="empty-cell">Nothing here yet.</p>}
       </div>
 
-      {previewFile && <MaterialPreview key={previewFile.attachmentId} file={previewFile} onClose={()=>setPreviewFile(null)}/>}
+      {viewerMaterial && <MaterialViewers key={viewerMaterial.id} material={viewerMaterial} onClose={()=>setViewerMaterial(null)}/>}
+      {previewFile && <MaterialPreview key={previewFile.attachmentId} file={previewFile} recordMaterialOpen={discloseMaterialTracking} onClose={()=>setPreviewFile(null)}/>}
       {renameTarget && <div className="modal-backdrop"><form className="modal-card" onSubmit={renameMaterial}>
         <div className="modal-header"><h2>Edit Material Name</h2><button type="button" className="icon-button" disabled={mutationBusy} onClick={()=>setRenameTarget(null)} aria-label="Close"><X/></button></div>
         <label>Material title<input autoFocus value={renameTitle} maxLength={200} onChange={e=>setRenameTitle(e.target.value)} required disabled={mutationBusy}/></label>
@@ -1235,6 +1243,7 @@ function StaffWorkspace({ userId, onSignOut }) {
         title="Study Materials"
         description="Upload and manage learning resources."
         items={lists["Study Materials"]}
+        allowViewers
         classes={classes} onPublish={publishMaterial}
         onRename={async (id,title) => {
           const {material}=await execute("staff.materials.rename",{id,title},true);
@@ -1594,6 +1603,7 @@ function StudentWorkspace({ userId, onSignOut }) {
               allowAdd={false}
               allowUpload={false}
               allowPreview={active === "Study Materials" && !showHidden}
+              discloseMaterialTracking={active === "Study Materials"}
               readOnly={active !== "Notifications" && (!entityType || !hiddenContent)}
               personalAction={entityType && hiddenContent?(showHidden?"restore":"hide"):null}
               onDelete={active === "Notifications" ? async ids => {

@@ -61,6 +61,23 @@ test('browser chunk transfer uses bounded byte slices and cancellation, and reas
       assert.deepEqual(calls,['files.download.info','files.download']);
       assert.equal(result.parts[0][0],1);
     });
+    await t.test('disclosed Study Material tracking opt-in is sent only with actual file data',async()=>{
+      for(const track of [false,true]){
+        for(const mode of ['inline','chunked']){
+          const calls=[];
+          const send=async(action,payload,auth)=>{
+            assert.equal(auth,true); calls.push({action,payload});
+            if(action==='files.download.info')return mode==='inline'?{transferMode:'inline'}:{fileName:'test.pdf',sizeBytes:downloadChunk+1,transferMode:'chunked',revision:'rev',chunkBytes:downloadChunk};
+            if(action==='files.download')return {fileName:'test.pdf',base64:'AQ=='};
+            return {revision:'rev',offset:payload.offset,base64:Buffer.alloc(payload.offset?1:downloadChunk,8).toString('base64')};
+          };
+          await readChunkedAttachment(send,'fixture',{recordMaterialOpen:track});
+          assert.equal('recordMaterialOpen' in calls[0].payload,false);
+          assert.equal(calls[1].payload.recordMaterialOpen,track?true:undefined);
+          for(const call of calls.slice(2))assert.equal('recordMaterialOpen' in call.payload,false);
+        }
+      }
+    });
     await t.test('range chunks stitch exactly without public URLs',async()=>{
       const send=async(action,payload,auth)=>{
         assert.equal(auth,true);

@@ -662,10 +662,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
   String _dueLabel(dynamic value) {
     final d=_dateOf(value); return d==null?'No deadline': '${d.day.toString().padLeft(2,'0')}/${d.month.toString().padLeft(2,'0')}/${d.year}';
   }
-  Future<void> _downloadFiles(dynamic raw) async {
+  Future<void> _downloadFiles(dynamic raw, {bool recordMaterialOpen=false}) async {
     final files=_rows(raw);
     if(files.isEmpty){_studentMessage('No files are attached.');return;}
-    try { for(final file in files) { await EduTrackApi.instance.downloadAttachment(_value(file,r'$id')); } }
+    try { for(final file in files) { await EduTrackApi.instance.downloadAttachment(_value(file,r'$id'),recordMaterialOpen:recordMaterialOpen); } }
     catch(e){_studentMessage('Download failed: $e');}
   }
   Future<void> _submitAssignment(Map<String,dynamic> item) async {
@@ -1682,6 +1682,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
           'Study Materials',
           subtitle: 'Subject-wise notes and learning resources',
         ),
+        const SizedBox(height: 8),
+        const Text(
+          'Opening or downloading study materials may be recorded and visible to the Staff member who posted them.',
+          style: TextStyle(color: Colors.blueGrey, fontSize: 12),
+        ),
         const SizedBox(height: 12),
         _personalToolbar('study_material',materialItems,material:true),
         const SizedBox(height: 12),
@@ -1744,7 +1749,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       ),
                       Wrap(spacing:4,runSpacing:4,children:[
                         TextButton.icon(onPressed:_rows(item['attachments']).isEmpty?null:()=>previewStudyMaterial(ctx,item['attachments']),icon:const Icon(Icons.visibility_outlined,size:18),label:const Text('View')),
-                        TextButton.icon(onPressed:_rows(item['attachments']).isEmpty?null:()=>_downloadFiles(item['attachments']),icon:const Icon(Icons.download,size:18),label:const Text('Download')),
+                        TextButton.icon(onPressed:_rows(item['attachments']).isEmpty?null:()=>_downloadFiles(item['attachments'],recordMaterialOpen:true),icon:const Icon(Icons.download,size:18),label:const Text('Download')),
                       ]),
                       const Divider(),
                     ]),

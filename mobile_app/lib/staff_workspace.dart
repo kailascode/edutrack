@@ -6,6 +6,7 @@ import 'attendance_excel.dart';
 import 'edutrack_api.dart';
 import 'notification_actions.dart';
 import 'complaint_box.dart';
+import 'material_viewers.dart';
 
 const Color staffBlue = Color(0xFF3449A5);
 const Color staffBg = Color(0xFFF5F7FC);
@@ -1832,23 +1833,35 @@ class _MaterialsPageState extends State<_MaterialsPage> {
                             color: staffBlue,
                           ),
                         ),
-                  title: Text(
-                    item.title,
-                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  title: Row(
+                    children: [
+                      Expanded(child: Text(
+                        item.title,
+                        style: const TextStyle(fontWeight: FontWeight.bold),
+                      )),
+                      if (!_selectionMode)
+                        IconButton(
+                          tooltip: 'Material Viewers',
+                          icon: const Icon(Icons.visibility_outlined, size: 20, color: staffBlue),
+                          onPressed: _mutating || item.id.isEmpty ? null : () => showDialog<void>(
+                            context: context,
+                            builder: (_) => MaterialViewersDialog(materialId: item.id, materialTitle: item.title),
+                          ),
+                        ),
+                    ],
                   ),
                   subtitle: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text('Class ${item.className}'),
                       _attachmentList(item.attachments),
-                    ],
-                  ),
-                  trailing: _selectionMode
-                      ? null
-                      : Row(mainAxisSize:MainAxisSize.min,children:[
+                      if (!_selectionMode)
+                        Wrap(children: [
                           IconButton(tooltip:'Edit Material Name',icon:const Icon(Icons.edit_outlined,color:staffBlue),onPressed:_mutating?null:()=>_renameItem(item)),
                           IconButton(tooltip:'Delete Material',icon:const Icon(Icons.delete_outline,color:Colors.redAccent),onPressed:_mutating?null:()=>_deleteItems([item])),
                         ]),
+                    ],
+                  ),
                 ),
               );
             }),

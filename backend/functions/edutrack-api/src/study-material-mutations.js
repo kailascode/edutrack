@@ -165,12 +165,22 @@ async function inspectPrivateFile(ctx, fileId) {
   }
 }
 
+function validateOpenReceipt(material,receipt) {
+  if(receipt.material_id!==material.$id || receipt.class_id!==material.class_id ||
+      !ID_PATTERN.test(receipt.student_id||'') ||
+      receipt.$id!=='mo-'+sha256Hex(JSON.stringify([material.$id,receipt.student_id])).slice(0,32)) {
+    throw conflict('Material open receipt ownership is unclear.');
+  }
+}
+
 async function planMaterial(ctx, caller, id) {
   const { tablesDB: db } = ctx;
   const row = await readOwned(db, caller, id);
   if (row.bucket_id !== BUCKET_ID || !row.file_id) throw conflict('The material has an ambiguous file reference.');
   const marker = await readMarker(db, row);
   const attachments = await matching(db, 'file_attachments', { entity_type: 'study_material', entity_id: id });
+  const opens=await matching(db,'material_open_receipts',{material_id:id});
+  for(const receipt of opens)validateOpenReceipt(row,receipt);
   const files = [];
   const seen = new Set();
   for (const att of attachments) {
@@ -291,11 +301,28 @@ export async function handleStaffMaterialDelete(ctx, caller, body) {
           }
         });
       }
+      // Viewing receipts are private linked records, never audit/activity rows.
+      // The deletion marker blocks subsequent tracked opens before these rows
+      // are removed. Batch cleanup preserves the existing retry semantics.
+      const opens = await matching(db,'material_open_receipts',{material_id:current.row.$id});
+      for(let offset=0;offset<opens.length;offset+=40){
+        await transaction(db,async transactionId=>{
+          const row=await readOwned(db,caller,target.row.$id,transactionId);
+          if(!sameMaterial(row,current.row)||!await readMarker(db,row,transactionId))throw conflict('Material changed during open-receipt cleanup.');
+          for(const old of opens.slice(offset,offset+40)){
+            const receipt=await db.getRow(ref('material_open_receipts',old.$id,transactionId));
+            validateOpenReceipt(row,receipt);
+            if(receipt.student_id!==old.student_id)throw conflict('Material open receipt ownership changed.');
+            await db.deleteRow(ref('material_open_receipts',receipt.$id,transactionId));
+          }
+        });
+      }
       phase = 'final_profile';
       await transaction(db, async transactionId => {
         const row = await readOwned(db, caller, target.row.$id, transactionId);
         if (!sameMaterial(row, current.row) || row.file_id !== 'pending' || !await readMarker(db, row, transactionId) ||
-            (await matching(db,'file_attachments',{entity_type:'study_material',entity_id:row.$id},transactionId)).length) {
+            (await matching(db,'file_attachments',{entity_type:'study_material',entity_id:row.$id},transactionId)).length ||
+            (await matching(db,'material_open_receipts',{material_id:row.$id},transactionId)).length) {
           throw conflict('Attachments remain or material changed during deletion.');
         }
         await db.deleteRow(ref('study_materials', row.$id, transactionId));

@@ -190,6 +190,11 @@ test('bulk delete preflights ownership for every selected ID before any write or
 
 test('selected deletion removes only all selected private materials and exact attachments with durable audit',async()=>{
   const f=fixture();
+  const seedReceipt=materialId=>{
+    const id='mo-'+sha256Hex(JSON.stringify([materialId,'student'])).slice(0,32);
+    f.seed('material_open_receipts',{$id:id,material_id:materialId,student_id:'student',class_id:'class'});
+  };
+  for(const id of ['mat-a','mat-b','mat-other'])seedReceipt(id);
   const result=await confirmed(f,deleteBody(['mat-a','mat-b']),handleStaffMaterialDelete);
   assert.equal(result.deletedCount,2);
   assert.equal(f.material('mat-a'),undefined);assert.equal(f.material('mat-b'),undefined);
@@ -197,6 +202,7 @@ test('selected deletion removes only all selected private materials and exact at
   assert.deepEqual([...f.storageRows.keys()],['file-other']);
   assert(f.material('mat-other'));assert(f.attachment('att-other'));
   assert(f.rows.has('submissions:unrelated-submission'));
+  assert.deepEqual([...f.rows].filter(([key])=>key.startsWith('material_open_receipts:')).map(([,row])=>row.material_id),['mat-other']);
   const done=f.audits().filter(row=>row.action==='study_material_deleted');
   assert.deepEqual(done.map(row=>row.entity_id).sort(),['mat-a','mat-b']);
   assert.equal(f.audits().filter(row=>row.action==='study_material_delete_started').length,2);

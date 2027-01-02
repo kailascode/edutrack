@@ -30,6 +30,7 @@ void main(){
       if(action=='files.capabilities')return {};
       expect(action,'files.download');
       expect(payload['attachmentId'],'fixture-attachment');
+      expect(payload.containsKey('recordMaterialOpen'),isFalse);
       return {'fileName':'study.txt','mimeType':'text/plain','base64':base64Encode(bytes('study'))};
     };
     try{
@@ -40,10 +41,47 @@ void main(){
     }finally{EduTrackApi.debugRequestOverride=null;}
   });
 
+  test('tracking opt-in marks only authorized inline or chunk data requests, never capability or metadata',() async{
+    const chunkSize=512*1024;
+    for(final chunked in [false,true]){
+      for(final record in [false,true]){
+        final dataCalls=<Map<String,dynamic>>[];
+        EduTrackApi.debugRequestOverride=(action,payload) async{
+          if(action=='files.capabilities'){
+            expect(payload.containsKey('recordMaterialOpen'),isFalse);
+            return chunked?{'chunked':{'version':'private-chunk-v2','entityTypes':['study_material','notice','complaint'],'maxBytes':50000000,'uploadChunkBytes':5*1024*1024,'downloadChunkBytes':chunkSize}}:{};
+          }
+          if(action=='files.download.info'){
+            expect(payload,{'attachmentId':'fixture-attachment'});
+            return {'transferMode':'chunked','sizeBytes':chunkSize+1,'chunkBytes':chunkSize,'revision':'r1','fileName':'study.txt','mimeType':'text/plain'};
+          }
+          dataCalls.add(payload);
+          final marked=record&&(action=='files.download'||payload['offset']==0);
+          expect(payload['recordMaterialOpen'],marked?true:null);
+          if(!marked)expect(payload.containsKey('recordMaterialOpen'),isFalse);
+          expect(payload['attachmentId'],'fixture-attachment');
+          if(action=='files.download'){
+            return {'fileName':'study.txt','mimeType':'text/plain','base64':base64Encode(bytes('study'))};
+          }
+          expect(action,'files.download.chunk');
+          final offset=payload['offset'] as int;
+          return {'offset':offset,'revision':'r1','base64':base64Encode(Uint8List(offset==0?chunkSize:1))};
+        };
+        try{
+          final file=await EduTrackApi.instance.fetchAttachment('fixture-attachment',recordMaterialOpen:record);
+          expect(file.bytes.length,chunked?chunkSize+1:5);
+          expect(dataCalls.length,chunked?2:1);
+          if(chunked)expect(dataCalls.map((p)=>p['offset']),[0,chunkSize]);
+        }finally{EduTrackApi.debugRequestOverride=null;}
+      }
+    }
+  });
+
   testWidgets('text preview displays authorized bytes and a separate download action',(tester) async{
     EduTrackApi.debugRequestOverride=(action,payload) async{
       if(action=='files.capabilities')return {};
       expect(action,'files.download');
+      expect(payload.containsKey('recordMaterialOpen'),isFalse); // Generic complaint preview opts out.
       return {'fileName':'study.txt','mimeType':'text/plain','base64':base64Encode(bytes('Synthetic study notes.'))};
     };
     try{

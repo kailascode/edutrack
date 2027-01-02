@@ -74,7 +74,7 @@ function PdfPreview({ attachment }) {
   </div>;
 }
 
-export default function MaterialPreview({ file, onClose }) {
+export default function MaterialPreview({ file, onClose, recordMaterialOpen=false }) {
   const [state, setState] = useState({ status: "loading" });
   const [saving, setSaving] = useState(false);
   const [downloadError, setDownloadError] = useState("");
@@ -89,7 +89,7 @@ export default function MaterialPreview({ file, onClose }) {
         return;
       }
       try {
-        const attachment = await fetchPrivateAttachment(file.attachmentId);
+        const attachment = await fetchPrivateAttachment(file.attachmentId,{recordMaterialOpen});
         if (cancelled) return;
         const blob = new Blob(attachment.parts);
         const header = new Uint8Array(await blob.slice(0,16).arrayBuffer());
@@ -113,7 +113,7 @@ export default function MaterialPreview({ file, onClose }) {
       }
     })();
     return () => { cancelled=true; if(url)URL.revokeObjectURL(url); };
-  }, [file]);
+  }, [file,recordMaterialOpen]);
 
   useEffect(() => {
     const dialog=dialogRef.current;
@@ -125,7 +125,7 @@ export default function MaterialPreview({ file, onClose }) {
     setSaving(true);setDownloadError("");
     try {
       if(state.attachment)savePrivateAttachment(state.attachment);
-      else await downloadPrivateAttachment(file.attachmentId);
+      else await downloadPrivateAttachment(file.attachmentId,{recordMaterialOpen});
     } catch(error) { setDownloadError(error?.message||"Download failed."); }
     finally { setSaving(false); }
   }

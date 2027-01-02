@@ -63,13 +63,14 @@ Future<void> previewStudyMaterial(BuildContext context, dynamic rawAttachments) 
   if(selected==null || !context.mounted)return;
   final file=selected;
   await Navigator.of(context,rootNavigator:true).push(MaterialPageRoute<void>(
-    builder:(_)=>MaterialPreviewPage(attachmentId:file[r'$id'] as String,fileName:file['file_name']?.toString()??'Attachment'),
+    builder:(_)=>MaterialPreviewPage(attachmentId:file[r'$id'] as String,fileName:file['file_name']?.toString()??'Attachment',recordMaterialOpen:true),
   ));
 }
 
 class MaterialPreviewPage extends StatefulWidget {
   final String attachmentId,fileName;
-  const MaterialPreviewPage({super.key, required this.attachmentId, required this.fileName});
+  final bool recordMaterialOpen;
+  const MaterialPreviewPage({super.key, required this.attachmentId, required this.fileName, this.recordMaterialOpen=false});
   @override
   State<MaterialPreviewPage> createState()=>_MaterialPreviewPageState();
 }
@@ -96,7 +97,7 @@ class _MaterialPreviewPageState extends State<MaterialPreviewPage> {
       return;
     }
     try{
-      final attachment=await EduTrackApi.instance.fetchAttachment(widget.attachmentId,onProgress:(value){
+      final attachment=await EduTrackApi.instance.fetchAttachment(widget.attachmentId,recordMaterialOpen:widget.recordMaterialOpen,onProgress:(value){
         if(mounted)setState(()=>_progress=value);
       });
       if(!mounted)return;
@@ -150,7 +151,7 @@ class _MaterialPreviewPageState extends State<MaterialPreviewPage> {
     try{
       final attachment=_attachment;
       if(attachment!=null)await EduTrackApi.instance.saveAttachment(attachment);
-      else await EduTrackApi.instance.downloadAttachment(widget.attachmentId);
+      else await EduTrackApi.instance.downloadAttachment(widget.attachmentId,recordMaterialOpen:widget.recordMaterialOpen);
     }catch(e){
       if(mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text('Download failed: $e')));
     }finally{if(mounted)setState(()=>_saving=false);}

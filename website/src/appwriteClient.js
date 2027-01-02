@@ -456,26 +456,26 @@ export async function attachPrivateFiles(entityType, entityId, prepared, onProgr
   }
   return attachments;
 }
-export async function readChunkedAttachment(send, attachmentId) {
+export async function readChunkedAttachment(send, attachmentId, {recordMaterialOpen=false} = {}) {
   const info=await send("files.download.info",{attachmentId},true);
   if(info.transferMode === "inline") {
-    const file = await send("files.download",{attachmentId},true); return {...file,parts:[decodeChunk(file.base64)]};
+    const file = await send("files.download",{attachmentId,...(recordMaterialOpen ? {recordMaterialOpen:true} : {})},true); return {...file,parts:[decodeChunk(file.base64)]};
   }
   if(info.transferMode !== 'chunked' || !Number.isInteger(info.sizeBytes)||info.sizeBytes<=0||info.sizeBytes>MAX_TRANSFER_BYTES||
      info.chunkBytes!==DOWNLOAD_CHUNK_BYTES||typeof info.revision!=="string")throw new Error("Invalid download metadata.");
   const parts=[];
   for(let offset=0;offset<info.sizeBytes;offset+=DOWNLOAD_CHUNK_BYTES){
-    const part=await retryTransfer(send,"files.download.chunk",{attachmentId,offset,revision:info.revision});
+    const part=await retryTransfer(send,"files.download.chunk",{attachmentId,offset,revision:info.revision,...(recordMaterialOpen && offset===0 ? {recordMaterialOpen:true} : {})});
     const bytes=decodeChunk(part.base64);
     if(part.offset!==offset||part.revision!==info.revision||bytes.length!==Math.min(DOWNLOAD_CHUNK_BYTES,info.sizeBytes-offset))throw new Error("Invalid download chunk.");
     parts.push(bytes);
   }
   return {...info,parts};
 }
-export async function fetchPrivateAttachment(attachmentId) {
+export async function fetchPrivateAttachment(attachmentId, {recordMaterialOpen=false} = {}) {
   if (!attachmentId) throw new Error("This attachment is unavailable.");
   const cap=await execute("files.capabilities",{noticeChunks:true,complaintChunks:true},true);
-  const file=chunkCapability(cap)?await readChunkedAttachment(execute,attachmentId):await execute("files.download",{attachmentId},true);
+  const file=chunkCapability(cap)?await readChunkedAttachment(execute,attachmentId,{recordMaterialOpen}):await execute("files.download",{attachmentId,...(recordMaterialOpen ? {recordMaterialOpen:true} : {})},true);
   return {fileName:file.fileName,mimeType:file.mimeType,parts:file.parts||[decodeChunk(file.base64)]};
 }
 export function savePrivateAttachment(file) {
@@ -484,6 +484,6 @@ export function savePrivateAttachment(file) {
   link.href = url; link.download = file.fileName; document.body.appendChild(link); link.click(); link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-export async function downloadPrivateAttachment(attachmentId) {
-  savePrivateAttachment(await fetchPrivateAttachment(attachmentId));
+export async function downloadPrivateAttachment(attachmentId, options) {
+  savePrivateAttachment(await fetchPrivateAttachment(attachmentId,options));
 }

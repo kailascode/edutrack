@@ -16,6 +16,7 @@ function fixture({shared=false,conflictAuth=false,badPassword=false,failFile=fal
    submissions:[{$id:'sub1',student_id:'stu1',assignment_id:'assignment1',file_id:'file1'},{$id:'sub2',student_id:'stu2',file_id:shared?'file1':'file2'}],
    temporary_credentials:[{$id:'temp1',account_id:'stu1',account_role:'student',login_id:'s001',status:'active'},{$id:'temp2',account_id:'stu1',account_role:'staff',login_id:'someother'}],
    notifications:[{$id:'notice1',user_id:'auth1'},{$id:'notice2',user_id:'auth2'}],
+   material_open_receipts:[{$id:'mo-'+sha256Hex(JSON.stringify(['material1','stu1'])).slice(0,32),material_id:'material1',student_id:'stu1',class_id:'class1'},{$id:'mo-'+sha256Hex(JSON.stringify(['material1','stu2'])).slice(0,32),material_id:'material1',student_id:'stu2',class_id:'class1'}],
    student_content_hidden:[{$id:'hide1',owner_id:'auth1',entity_type:'assignment',entity_id:'assignment1'},{$id:'hide2',owner_id:'auth2',entity_type:'assignment',entity_id:'assignment1'}],
    auth_rate_limits:[{$id:'rate1',rate_key:sha256Hex('login:s001')}],
    student_ai_media_usage:[{$id:'quota1',student_hash:sha256Hex('stu1')}],
@@ -74,6 +75,7 @@ test('confirmed cascade deletes only target, linked rows and verified private fi
  assert.deepEqual(f.data.temporary_credentials.map(x=>x.$id),['temp2']);
  assert.deepEqual(f.data.notifications.map(x=>x.$id),['notice2']);
  assert.deepEqual(f.data.student_content_hidden.map(x=>x.$id),['hide2']);
+ assert.deepEqual(f.data.material_open_receipts.map(x=>x.student_id),['stu2']);
  assert.equal(f.data.auth_rate_limits.length,0);assert.equal(f.data.student_ai_media_usage.length,0);
  assert.equal(f.data.file_attachments.length,0);assert.deepEqual([...f.files],['file2']);
  assert.equal(f.users.has('auth1'),false);assert.equal(f.data.classes.length,1);assert.equal(f.data.assignments.length,1);

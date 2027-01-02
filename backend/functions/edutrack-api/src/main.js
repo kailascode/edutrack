@@ -1,3 +1,4 @@
+import { handleStaffMaterialViewers } from './material-viewers.js';
 import { handleStudentHiddenContentList, handleStudentContentVisibility } from './student-content-visibility.js';
 import { HttpError, authenticateCaller, createServerClients, parseBody } from './helpers.js';
 import { handleComplaintsList, handleComplaintsCreate, handleComplaintsPublish, handleComplaintsDelete } from './complaints.js';
@@ -138,6 +139,7 @@ const AUTH_ROUTES = {
   'staff.notices.save': handleStaffNoticeSave,
   'staff.notices.delete': handleStaffNoticeDelete,
   'staff.materials.list': handleStaffMaterialsList,
+  'staff.materials.viewers': handleStaffMaterialViewers,
   'staff.materials.create': handleStaffMaterialCreate,
   'staff.materials.rename': handleStaffMaterialRename,
   'staff.materials.delete': handleStaffMaterialDelete,

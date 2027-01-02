@@ -352,12 +352,12 @@ class EduTrackApi {
     return errors;
   }
 
-  Future<PrivateAttachment> fetchAttachment(String attachmentId, {void Function(double?)? onProgress}) async {
+  Future<PrivateAttachment> fetchAttachment(String attachmentId, {void Function(double?)? onProgress, bool recordMaterialOpen = false}) async {
     if(attachmentId.isEmpty) throw Exception('This attachment is unavailable.');
     onProgress?.call(null);
     final capability = await request('files.capabilities',payload:{'noticeChunks':true,'complaintChunks':true});
     Future<PrivateAttachment> inline() async {
-      final file = await request('files.download', payload: {'attachmentId': attachmentId});
+      final file = await request('files.download', payload: {'attachmentId': attachmentId, if(recordMaterialOpen) 'recordMaterialOpen':true});
       final bytes=base64Decode(file['base64'].toString());
       if(bytes.isEmpty||bytes.length>_maxTransferBytes)throw Exception('Invalid attachment size.');
       onProgress?.call(1);
@@ -373,7 +373,7 @@ class EduTrackApi {
     }
     final bytes=Uint8List(size);
     for(var offset=0;offset<size;offset+=_downloadChunk){
-      final part=await _retryTransfer('files.download.chunk',{'attachmentId':attachmentId,'offset':offset,'revision':revision});
+      final part=await _retryTransfer('files.download.chunk',{'attachmentId':attachmentId,'offset':offset,'revision':revision,if(recordMaterialOpen && offset==0) 'recordMaterialOpen':true});
       final chunk=base64Decode(part['base64'].toString());
       if(part['offset']!=offset || part['revision']!=revision || chunk.length!=min(_downloadChunk,size-offset)) {
         throw Exception('Invalid download chunk.');
@@ -387,8 +387,8 @@ class EduTrackApi {
   Future<void> saveAttachment(PrivateAttachment attachment) async {
     await FilePicker.saveFile(fileName:attachment.fileName,bytes:attachment.bytes,mimeType:attachment.mimeType);
   }
-  Future<void> downloadAttachment(String attachmentId) async {
-    await saveAttachment(await fetchAttachment(attachmentId));
+  Future<void> downloadAttachment(String attachmentId, {bool recordMaterialOpen = false}) async {
+    await saveAttachment(await fetchAttachment(attachmentId,recordMaterialOpen:recordMaterialOpen));
   }
 
   Future<void> signOut() async {
