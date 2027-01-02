@@ -1,5 +1,7 @@
+import { enqueuePhonePublication } from './phone-push-outbox.js';
 import { academicPublicationTransaction, stageAcademicPublication, deliverAcademicPublication } from './academic-notifications.js';
 import { verifyMutationPassword } from './mutation-password.js';
+import { stageAttendanceAbsence } from './attendance-absence-notifications.js';
 import { noticeVisibleTo } from './admin-notice-notifications.js';
 import { deleteNotices, updateNoticeSafely } from './notice-mutations.js';
 import { ID, Query } from 'node-appwrite';
@@ -134,6 +136,7 @@ export async function handleStaffAttendanceSave(ctx, caller, body) {
   await ensureStaffAssignedToClass(tablesDB, caller.profile.$id, classId, subjectId);
   const validStatuses = new Set(['present', 'absent', 'late', 'excused']);
   const seen = new Set();
+  const students = new Map();
   // Validate the entire batch before saving any rows.
   for (const entry of entries) {
     const studentId = String(entry.studentId || '');
@@ -146,6 +149,7 @@ export async function handleStaffAttendanceSave(ctx, caller, body) {
     if (student.class_id !== classId || student.account_status !== 'active') {
       throw new HttpError(403, 'Every attendance entry must belong to an active student in the assigned class.');
     }
+    students.set(studentId, student);
   }
   // Resolve the edit/create plan for the *entire* validated batch before any
   // write. A mixed batch with even one existing record is a correction and
@@ -177,37 +181,53 @@ export async function handleStaffAttendanceSave(ctx, caller, body) {
         prior.subject_id !== subjectId || normalizeDateStartUTC(prior.attendance_date) !== attendanceDate)) {
       throw new HttpError(409, 'Attendance records do not match the requested student, class, subject and date.');
     }
-    plan.push({ studentId, status, remarks, existingId: prior?.$id || null });
+    plan.push({ studentId, status, remarks, existingId: prior?.$id || null,
+      needsAbsenceEvent: status === 'absent' && prior?.attendance_status !== 'absent' && Boolean(students.get(studentId)?.auth_user_id) });
   }
   if (plan.some(item => item.existingId)) await verifyMutationPassword(ctx, caller, body);
 
   const saved = [];
-  for (const { studentId, status, remarks, existingId } of plan) {
-    if (existingId) {
-      const updated = await tablesDB.updateRow({
-        databaseId: DB_ID,
-        tableId: 'attendance',
-        rowId: existingId,
-        data: { attendance_status: status, remarks, staff_id: caller.profile.$id },
+  const saveOne = async ({studentId,status,remarks,existingId,needsAbsenceEvent}, transactionId) => {
+    const tx = transactionId ? {transactionId} : {};
+    let student = null;
+    let transitioned = needsAbsenceEvent;
+    if (needsAbsenceEvent && transactionId) {
+      student = await tablesDB.getRow({databaseId:DB_ID,tableId:'students',rowId:studentId,...tx});
+      if (student.class_id !== classId || student.account_status !== 'active' || student.auth_user_id !== students.get(studentId).auth_user_id) {
+        throw new HttpError(409, 'Student membership changed. Refresh attendance and retry.');
+      }
+      if (existingId) {
+        const current = await tablesDB.getRow({databaseId:DB_ID,tableId:'attendance',rowId:existingId,...tx});
+        if (current.student_id !== studentId || current.class_id !== classId || current.subject_id !== subjectId ||
+            normalizeDateStartUTC(current.attendance_date) !== attendanceDate) throw new HttpError(409,'Attendance changed. Refresh and retry.');
+        transitioned = current.attendance_status !== 'absent';
+      }
+    }
+    const row = existingId ? await tablesDB.updateRow({
+      databaseId:DB_ID,tableId:'attendance',rowId:existingId,...tx,
+      data:{attendance_status:status,remarks,staff_id:caller.profile.$id},
+    }) : await tablesDB.createRow({
+      databaseId:DB_ID,tableId:'attendance',rowId:ID.unique(),...tx,permissions:[],
+      data:{student_id:studentId,class_id:classId,subject_id:subjectId,staff_id:caller.profile.$id,
+        attendance_date:attendanceDate,attendance_status:status,remarks},
+    });
+    if (transitioned) await stageAttendanceAbsence(tablesDB,caller,row,student,transactionId);
+    return row;
+  };
+  // Keep normal attendance writes unchanged. Any group containing a new linked
+  // absence uses a bounded transaction: at most 20 attendance writes + 20
+  // event writes, within the existing free-plan transaction limit.
+  for (let offset=0;offset<plan.length;offset+=20) {
+    const group=plan.slice(offset,offset+20);
+    if (group.some(item=>item.needsAbsenceEvent)) {
+      const rows=await academicPublicationTransaction(tablesDB,async tx=>{
+        const staged=[];
+        for (const item of group) staged.push(await saveOne(item,tx));
+        return staged;
       });
-      saved.push(updated);
+      saved.push(...rows);
     } else {
-      const created = await tablesDB.createRow({
-        databaseId: DB_ID,
-        tableId: 'attendance',
-        rowId: ID.unique(),
-        data: {
-          student_id: studentId,
-          class_id: classId,
-          subject_id: subjectId,
-          staff_id: caller.profile.$id,
-          attendance_date: attendanceDate,
-          attendance_status: status,
-          remarks,
-        },
-        permissions: [],
-      });
-      saved.push(created);
+      for (const item of group) saved.push(await saveOne(item));
     }
   }
 
@@ -507,11 +527,14 @@ export async function handleStaffNoticeSave(ctx, caller, body) {
   }
 
   let row;
+  let newPublication=false;
   if (id) {
     const existing = await tablesDB.getRow({ databaseId: DB_ID, tableId: 'notices', rowId: id });
     if (existing.published_by !== caller.authUserId) throw new HttpError(403, 'You can only edit notices you published.');
+    newPublication=existing.is_published!==true&&isPublished;
     row = await updateNoticeSafely(ctx,caller,existing,{title,content,audience,class_id:classId,department_id:departmentId,is_published:isPublished});
   } else {
+    newPublication=isPublished;
     row = await tablesDB.createRow({
       databaseId: DB_ID,
       tableId: 'notices',
@@ -534,7 +557,8 @@ export async function handleStaffNoticeSave(ctx, caller, body) {
     details: { title, audience, classId },
   });
 
-  return { notice: row };
+  const phonePush=newPublication?await enqueuePhonePublication(ctx,{kind:'notice',source:row,publisherRole:'staff',publishedAt:new Date().toISOString()}):{status:'not-new'};
+  return { notice: row,...(!['disabled','not-new'].includes(phonePush.status)?{phonePush}:{}) };
 }
 
 export async function handleStaffNoticeDelete(ctx, caller, body) {

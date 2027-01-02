@@ -1,4 +1,6 @@
 import { handleStaffMaterialViewers } from './material-viewers.js';
+import {phonePushEventId,runPhonePushJob} from './phone-push-outbox.js';
+import { handlePhonePushRegister, handlePhonePushUnregister } from './phone-push-registry.js';
 import { handleStudentHiddenContentList, handleStudentContentVisibility } from './student-content-visibility.js';
 import { HttpError, authenticateCaller, createServerClients, parseBody } from './helpers.js';
 import { handleComplaintsList, handleComplaintsCreate, handleComplaintsPublish, handleComplaintsDelete } from './complaints.js';
@@ -76,6 +78,8 @@ import {
 import { handleFilesCapabilities, handleFilesDelete, handleFilesDownload, handleFilesList, handleFilesRegister, handleFilesUpload, transferHandlers } from './files.js';
 
 const AUTH_ROUTES = {
+  'phonePush.register':handlePhonePushRegister,
+  'phonePush.unregister':handlePhonePushUnregister,
   'auth.me': handleAuthMe,
   'auth.changePassword': handleAuthChangePassword,
   'auth.logout': handleAuthLogout,
@@ -180,6 +184,13 @@ const AUTH_ROUTES = {
 
 export default async ({ req, res, error }) => {
   try {
+    // Event execution is distinct from public SDK/HTTP requests.
+    const trigger=Object.entries(req.headers||{}).filter(([k])=>k.toLowerCase()==='x-appwrite-trigger').map(([,v])=>v);
+    if(trigger.includes('event')){
+      const id=phonePushEventId(req);
+      if(!id)return res.json({ok:false,error:'Unauthorized event execution.'},403);
+      return res.json({ok:true,data:await runPhonePushJob(createServerClients(req),id)});
+    }
     const body = parseBody(req);
     const action = String(body.action || req.query?.action || '').trim();
 

@@ -1,3 +1,4 @@
+import { PUSH_TABLE,listAccountPhoneDevices } from './phone-push-registry.js';
 import { ID, Query } from 'node-appwrite';
 import { cleanupPrivateComplaintDrafts } from './complaints.js';
 import { DB_ID, HttpError, normalizeEmail, normalizeLoginId, sha256Hex, writeAuditLog } from './helpers.js';
@@ -83,16 +84,16 @@ async function plan(ctx,caller,id){
  const result=await verifiedStaff(ctx,caller,id);
  if(result.completed)return result;
  const {tablesDB:db}=ctx,{row}=result;
- const [selections,assignments,hods,credentials,notifications,rates]=await Promise.all([
+ const [selections,assignments,hods,credentials,notifications,rates,pushDevices]=await Promise.all([
   matching(db,'staff_class_selections','staff_id',id),matching(db,'class_assignments','staff_id',id),
   matching(db,'departments','hod_staff_id',id),matching(db,'temporary_credentials','account_id',id),
-  matching(db,'notifications','user_id',row.auth_user_id),matching(db,'auth_rate_limits','rate_key',sha256Hex('login:'+normalizeLoginId(row.employee_id)))
+  matching(db,'notifications','user_id',row.auth_user_id),matching(db,'auth_rate_limits','rate_key',sha256Hex('login:'+normalizeLoginId(row.employee_id))),listAccountPhoneDevices(db,row.auth_user_id)
  ]);
  const ownCredentials=credentials.filter(c=>c.account_role==='staff');
  const history=new Set(['used','revoked','expired']);
  if(ownCredentials.some(c=>!history.has(c.status)&&normalizeLoginId(c.login_id)!==normalizeLoginId(row.employee_id)))
   throw conflict('A staff recovery credential has conflicting ownership.');
- return {...result,selections:selections.filter(r=>r.is_active===true),assignments:assignments.filter(r=>r.is_active===true),hods,ownCredentials,notifications,rates};
+ return {...result,selections:selections.filter(r=>r.is_active===true),assignments:assignments.filter(r=>r.is_active===true),hods,ownCredentials,notifications,rates,pushDevices};
 }
 
 async function transactional(db,stage){
@@ -126,7 +127,8 @@ export async function archiveConfirmedStaff(ctx,caller,ids){
     ...current.hods.map(r=>({tableId:'departments',rowId:r.$id,field:'hod_staff_id',value:row.$id,data:{hod_staff_id:null}})),
     ...current.ownCredentials.map(r=>({tableId:'temporary_credentials',rowId:r.$id,field:'account_id',value:row.$id,role:'staff'})),
     ...current.notifications.map(r=>({tableId:'notifications',rowId:r.$id,field:'user_id',value:row.auth_user_id})),
-    ...current.rates.map(r=>({tableId:'auth_rate_limits',rowId:r.$id,field:'rate_key',value:r.rate_key}))
+    ...current.rates.map(r=>({tableId:'auth_rate_limits',rowId:r.$id,field:'rate_key',value:r.rate_key})),
+    ...current.pushDevices.map(r=>({tableId:PUSH_TABLE,rowId:r.$id,field:'user_id',value:row.auth_user_id}))
    ];
    for(let i=0;i<ops.length;i+=40)await transactional(db,async transactionId=>{
     for(const op of ops.slice(i,i+40)){
@@ -140,7 +142,7 @@ export async function archiveConfirmedStaff(ctx,caller,ids){
    });
    phase='final_check';
    const remaining=await plan(ctx,caller,row.$id);
-   if(remaining.completed||identityHash(remaining.row)!==identityHash(row)||[remaining.selections,remaining.assignments,remaining.hods,remaining.ownCredentials,remaining.notifications,remaining.rates].some(r=>r.length))
+   if(remaining.completed||identityHash(remaining.row)!==identityHash(row)||[remaining.selections,remaining.assignments,remaining.hods,remaining.ownCredentials,remaining.notifications,remaining.rates,remaining.pushDevices].some(r=>r.length))
     throw conflict('Staff links changed during removal; retry after concurrent work finishes.');
    phase='auth';
    if(remaining.identity){try{await users.delete({userId:row.auth_user_id});}catch(error){if(!deletedUser(error))throw error;}}

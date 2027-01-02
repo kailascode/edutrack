@@ -11,7 +11,8 @@ void main(){
       tester.view.physicalSize=const Size(430,1000);tester.view.devicePixelRatio=1;
       addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);
       final now=DateTime.now().toIso8601String();
-      var rows=<Map<String,dynamic>>[{r'$id':'n1','title':'Fixture one','message':'Message one','is_read':false,r'$createdAt':now},{r'$id':'n2','title':'Fixture two','message':'Message two','is_read':false,r'$createdAt':now}];
+      final firstMessage=role=='Student'?'You were marked absent for Mathematics.':'Message one';
+      var rows=<Map<String,dynamic>>[{r'$id':'n1','title':'Fixture one','message':firstMessage,'notification_type':role=='Student'?'attendance':'notice','is_read':false,r'$createdAt':now},{r'$id':'n2','title':'Fixture two','message':'Message two','is_read':false,r'$createdAt':now}];
       final saved=<Map<String,dynamic>>[];
       EduTrackApi.debugRequestOverride=(action,payload)async{
         switch(action){
@@ -22,10 +23,12 @@ void main(){
           case 'student.dashboard':return {'summary':{}};
           case 'student.attendance.get':return {'records':[],'subjectStats':[]};
           case 'student.assignments.list':return {'pending':[],'submitted':[],'graded':[]};
-          case 'notifications.list':return {'notifications':rows};
+          case 'notifications.list':expect(payload['includeAttendanceAbsence']==true,role=='Student');return {'notifications':rows};
           case 'notifications.markRead':
+            expect(payload['includeAttendanceAbsence']==true,role=='Student');
             final row=rows.firstWhere((r)=>r[r'$id']==payload['id']);row['is_read']=true;return {'notification':row};
           case 'notifications.delete':
+            expect(payload['includeAttendanceAbsence']==true,role=='Student');
             expect(payload['confirmPassword'],'newly-entered-fixture');saved.add(payload);rows=rows.where((r)=>!(payload['ids'] as List).contains(r[r'$id'])).toList();return {'deletedCount':(payload['ids'] as List).length};
           default:throw StateError('Unexpected $action');
         }
@@ -35,7 +38,7 @@ void main(){
       await tester.pumpWidget(MaterialApp(home:home));await tester.pumpAndSettle();
       final tile=find.descendant(of:find.byType(GridView),matching:find.text('Notifications'));
       if(tile.evaluate().isNotEmpty){await tap(tile.first);}else{await tap(find.text('Notifications').first);}
-      expect(find.text('Message one'),findsOneWidget);
+      expect(find.text(firstMessage),findsOneWidget);
       expect(rows.every((row)=>row['is_read']==true),isTrue);
       expect(rows.length,2,reason:'Opening notifications must not delete history');
       await tap(find.text('Select All'));
@@ -44,7 +47,7 @@ void main(){
       await tester.enterText(find.descendant(of:find.byType(AlertDialog),matching:find.byType(TextField)),'newly-entered-fixture');
       await tap(find.text('Confirm Delete'));
       expect(saved.length,1);expect((saved.single['ids'] as List).toSet(),{'n1','n2'});
-      expect(rows,isEmpty);expect(find.text('Message one'),findsNothing);expect(find.text('Message two'),findsNothing);
+      expect(rows,isEmpty);expect(find.text(firstMessage),findsNothing);expect(find.text('Message two'),findsNothing);
       expect(tester.takeException(),isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     });

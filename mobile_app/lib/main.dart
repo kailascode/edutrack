@@ -1,3 +1,4 @@
+import 'phone_push.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'staff_workspace.dart';
@@ -630,12 +631,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
       final api=EduTrackApi.instance;
       final responses=await Future.wait([
         api.request('student.dashboard'),api.request('student.attendance.get'),api.request('student.assignments.list'),
-        api.request('student.notices.list'),api.request('student.materials.list'),api.request('notifications.list'),
+        api.request('student.notices.list'),api.request('student.materials.list'),api.request('notifications.list',payload:{'includeAttendanceAbsence':true}),
         api.request('student.content.hidden.list').catchError((_) => <String,dynamic>{}),
       ]);
       if(!mounted) return;
       var notificationRows=_rows(responses[5]['notifications']);
-      if(active=='Notifications')notificationRows=await readVisibleNotifications(notificationRows);
+      if(active=='Notifications')notificationRows=await readVisibleNotifications(notificationRows,includeAttendanceAbsence:true);
       if(!mounted)return;
       setState(() {
         _studentSummary=Map<String,dynamic>.from(responses[0]['summary'] as Map? ?? {});
@@ -1590,7 +1591,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     if(_deletingNotifications || ids.isEmpty)return;
     setState(()=>_deletingNotifications=true);
     try{
-      if(!await deletePersonalNotifications(context,ids)||!mounted)return;
+      if(!await deletePersonalNotifications(context,ids,includeAttendanceAbsence:true)||!mounted)return;
       setState((){_deletedNotificationIds.addAll(ids);_studentNotifications.removeWhere((item)=>ids.contains(_value(item,r'$id')));_selectedNotifications.clear();});
       _studentMessage('Notifications deleted.');
       await _loadStudentData();
@@ -1662,7 +1663,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
               title: Text(_value(item,'title')),
               subtitle: Text(_value(item,'message')),
               trailing: IconButton(tooltip:'Delete Notification',icon:const Icon(Icons.delete_outline,color:Colors.redAccent),onPressed:_deletingNotifications||_value(item,r'$id').isEmpty?null:()=>_deleteNotifications([_value(item,r'$id')])),
-              onTap: () async { try { await EduTrackApi.instance.request('notifications.markRead',payload:{'id':_value(item,r'$id')}); await _loadStudentData(); } catch(e){_studentMessage('Could not mark notification read: $e');} },
+              onTap: () async { try { await EduTrackApi.instance.request('notifications.markRead',payload:{'id':_value(item,r'$id'),'includeAttendanceAbsence':true}); await _loadStudentData(); } catch(e){_studentMessage('Could not mark notification read: $e');} },
             ),
           ),
         ),
@@ -1772,6 +1773,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           subtitle: 'Manage your account and preferences',
         ),
         const SizedBox(height: 20),
+        PhonePushSetting(controller:EduTrackApi.instance.phonePush),
         Card(
           color: Colors.white,
           child: ListTile(

@@ -1,3 +1,4 @@
+import 'phone_push.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
@@ -2133,6 +2134,7 @@ class _SettingsPage extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 15),
+          PhonePushSetting(controller:EduTrackApi.instance.phonePush),
           Card(
             elevation: 0,
             color: Colors.white,

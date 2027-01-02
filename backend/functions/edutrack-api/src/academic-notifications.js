@@ -1,3 +1,4 @@
+import { enqueuePhonePublication } from './phone-push-outbox.js';
 import { Query } from 'node-appwrite';
 import { DB_ID, NOTIFICATION_TTL_MS, sha256Hex } from './helpers.js';
 
@@ -83,6 +84,7 @@ export async function deliverAcademicPublication(ctx,kind,sourceId){
     const event=await read(ctx.tablesDB,'audit_logs',markerId(kind,sourceId));
     if(!event)return {delivered:0,pending:false};
     const content=await eligibleSource(ctx.tablesDB,event);if(!content)return {delivered:0,pending:false};
+    const phonePush=kind==='material'?await enqueuePhonePublication(ctx,{kind,source:content.source,publisherRole:'staff',publishedAt:content.d.publishedAt}):{status:'not-applicable'};
     const students=await ctx.tablesDB.listRows({databaseId:DB_ID,tableId:'students',queries:[Query.equal('class_id',content.d.classId),Query.equal('account_status','active'),Query.limit(50)]});
     let delivered=0,pending=students.total>students.rows.length;
     // Bound immediate work. Each student receives their own atomic receipt and inbox row,
@@ -92,7 +94,7 @@ export async function deliverAcademicPublication(ctx,kind,sourceId){
       delivered+=results.filter(r=>r.status==='fulfilled'&&r.value).length;
       pending ||= results.some(r=>r.status==='rejected');
     }
-    return {delivered,pending};
+    return {delivered,pending,...(phonePush.status!=='disabled'&&phonePush.status!=='not-applicable'?{phonePush}:{})};
   }catch{return {delivered:0,pending:true};}
 }
 export async function reconcileAcademicNotifications(ctx,caller){

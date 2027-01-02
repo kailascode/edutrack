@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'phone_push.dart';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'dart:math';
@@ -50,6 +51,7 @@ class EduTrackApi {
 
   final Client client = Client();
   late final Account account = Account(client);
+  late final PhonePushController phonePush = PhonePushController(client,request:(action,payload)=>request(action,payload:payload));
   late final Functions functions = Functions(client);
 
   Future<Map<String, dynamic>> _execute(
@@ -190,6 +192,7 @@ class EduTrackApi {
   }
 
   Future<Map<String, dynamic>> signIn(String loginId, String password) async {
+    await phonePush.reset();
     final token = await _execute(
       'auth.login',
       payload: {'loginId': loginId, 'password': password},
@@ -218,6 +221,7 @@ class EduTrackApi {
     final accountState = await _execute('auth.me', authenticated: true);
     final profile=Map<String, dynamic>.from(accountState['profile'] as Map);
     if(profile['authUserId']!=_boundAuthUserId)throw _sessionChanged;
+    unawaited(phonePush.bind(profile));
     return profile;
   }
 
@@ -230,6 +234,7 @@ class EduTrackApi {
       return await currentProfile().timeout(const Duration(seconds: 8));
     } catch (_) {
       _boundAuthUserId=null;_boundSessionId=null;_sessionGeneration++;
+      await phonePush.reset();
       return null;
     }
   }
@@ -395,6 +400,7 @@ class EduTrackApi {
     final expected=_boundAuthUserId;
     String? sessionId=_boundSessionId;
     final generation=++_sessionGeneration;
+    await phonePush.reset();
     try {
       if(expected!=null){await _execute('auth.logout',authenticated:true,expectedAuthUserId:expected,expectedGeneration:generation);}
       else {try{sessionId=(await account.getSession(sessionId:'current')).$id;}catch(_){}}

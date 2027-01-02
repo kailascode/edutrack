@@ -1,7 +1,9 @@
+import { enqueuePhonePublication } from './phone-push-outbox.js';
 import { ID, Query } from 'node-appwrite';
 import { stageAdminNoticePublication } from './admin-notice-notifications.js';
 import { academicPublicationTransaction } from './academic-notifications.js';
 import { isComplaintAudit } from './complaints.js';
+import { isAbsenceAudit } from './attendance-absence-notifications.js';
 import { deleteNotices, updateNoticeSafely } from './notice-mutations.js';
 import {
   DB_ID,
@@ -927,10 +929,13 @@ export async function handleAdminNoticeSave(ctx, caller, body) {
   if (!title || !content) throw new HttpError(400, 'Notice title and content are required.');
 
   let row;
+  let newPublication=false;
   if (id) {
     const existing=await tablesDB.getRow({databaseId:DB_ID,tableId:'notices',rowId:id});
+    newPublication=existing.is_published!==true&&isPublished;
     row=await updateNoticeSafely(ctx,caller,existing,{title,content,audience,class_id:classId,department_id:departmentId,is_published:isPublished,expires_at:expiresAt},async (saved,t)=>{if(existing.is_published!==true&&isPublished)await stageAdminNoticePublication(tablesDB,caller,saved,t);});
   } else {
+    newPublication=isPublished;
     row = await academicPublicationTransaction(tablesDB,async transactionId=>{
     const saved=await tablesDB.createRow({
       databaseId: DB_ID,
@@ -962,7 +967,8 @@ export async function handleAdminNoticeSave(ctx, caller, body) {
     details: { title, audience, isPublished },
   });
 
-  return { notice: row };
+  const phonePush=newPublication?await enqueuePhonePublication(ctx,{kind:'notice',source:row,publisherRole:'admin',publishedAt:new Date().toISOString()}):{status:'not-new'};
+  return { notice: row,...(!['disabled','not-new'].includes(phonePush.status)?{phonePush}:{}) };
 }
 
 export async function handleAdminNoticeDelete(ctx, caller, body) {
@@ -977,7 +983,7 @@ export async function handleAdminAuditLogs(ctx, caller, body) {
   const logs=[];
   for(let page=0;page<10&&logs.length<limit;page++){
     const result=await ctx.tablesDB.listRows({databaseId:DB_ID,tableId:'audit_logs',queries:[Query.orderDesc('$createdAt'),Query.limit(100),Query.offset(page*100)]});
-    for(const row of result.rows){if(!isComplaintAudit(row))logs.push(row);if(logs.length===limit)break;}
+    for(const row of result.rows){if(!isComplaintAudit(row)&&!isAbsenceAudit(row))logs.push(row);if(logs.length===limit)break;}
     if(result.rows.length<100)break;
   }
   return {logs,total:logs.length};

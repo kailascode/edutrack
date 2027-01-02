@@ -1,3 +1,4 @@
+import { PUSH_TABLE,listAccountPhoneDevices } from './phone-push-registry.js';
 import { ID, Query } from 'node-appwrite';
 import { validateComplaintAttachment, cleanupPrivateComplaintDrafts } from './complaints.js';
 import { BUCKET_ID, DB_ID, HttpError, normalizeEmail, normalizeLoginId, sha256Hex, writeAuditLog } from './helpers.js';
@@ -74,12 +75,12 @@ async function planStudent(ctx,caller,id) {
   const {tablesDB:db}=ctx;
   const verified=await verifyIdentity(ctx,caller,id);
   const {row}=verified, auth=row.auth_user_id;
-  const [attendance,submissions,credentials,notifications,rates,quota,uploaded,personalPreferences,materialOpens]=await Promise.all([
+  const [attendance,submissions,credentials,notifications,rates,quota,uploaded,personalPreferences,materialOpens,pushDevices]=await Promise.all([
     allMatching(db,'attendance','student_id',id),allMatching(db,'submissions','student_id',id),
     allMatching(db,'temporary_credentials','account_id',id),allMatching(db,'notifications','user_id',auth),
     allMatching(db,'auth_rate_limits','rate_key',sha256Hex('login:'+normalizeLoginId(row.roll_number))),
     allMatching(db,'student_ai_media_usage','student_hash',sha256Hex(id),true),allMatching(db,'file_attachments','uploaded_by',auth),allMatching(db,'student_content_hidden','owner_id',auth,true),
-    allMatching(db,'material_open_receipts','student_id',id,true),
+    allMatching(db,'material_open_receipts','student_id',id,true),listAccountPhoneDevices(db,auth),
   ]);
   if(materialOpens.some(receipt=>receipt.$id!=='mo-'+sha256Hex(JSON.stringify([receipt.material_id,id])).slice(0,32)))throw conflict('A material open receipt has ambiguous ownership.');
   // The temporary credential's account ID alone is not enough: another role may reuse this row ID.
@@ -130,7 +131,7 @@ async function planStudent(ctx,caller,id) {
   // Delete only rows proved to belong to this student. Existing audit records survive.
   return {...verified,files:[...files.values()],
     groups:[['file_attachments',[...attachments.values()]],['attendance',attendance],['submissions',submissions],
-      ['temporary_credentials',ownedCredentials],['notifications',notifications],['auth_rate_limits',rates],['student_ai_media_usage',quota],['student_content_hidden',personalPreferences],['material_open_receipts',materialOpens]]};
+      ['temporary_credentials',ownedCredentials],['notifications',notifications],['auth_rate_limits',rates],['student_ai_media_usage',quota],['student_content_hidden',personalPreferences],['material_open_receipts',materialOpens],[PUSH_TABLE,pushDevices]]};
 }
 
 async function transaction(db,stage) {
@@ -188,7 +189,13 @@ export async function deleteConfirmedStudents(ctx,caller,ids) {
       for(let index=0;index<records.length;index+=40){
         const part=records.slice(index,index+40);
         await transaction(db,async transactionId=>{
-          for(const op of part)await db.deleteRow({databaseId:DB_ID,...op,transactionId});
+          for(const op of part){
+            if(op.tableId===PUSH_TABLE){
+              const device=await db.getRow({databaseId:DB_ID,...op,transactionId});
+              if(device.$id!==op.rowId||device.user_id!==row.auth_user_id)throw conflict('Phone device ownership changed during deletion.');
+            }
+            await db.deleteRow({databaseId:DB_ID,...op,transactionId});
+          }
         });
       }
       phase='final_check';

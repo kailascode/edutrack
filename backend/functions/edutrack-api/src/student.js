@@ -1,4 +1,5 @@
 import { reconcileAcademicNotifications } from './academic-notifications.js';
+import { allowsAbsenceNotifications, isAbsenceNotification, reconcileAttendanceAbsences } from './attendance-absence-notifications.js';
 import { reconcileAdminNoticeNotifications } from './admin-notice-notifications.js';
 import { createSubmissionGrant, submissionAttachmentCount } from './submission-attachment-grant.js';
 import { verifyMutationPassword } from './mutation-password.js';
@@ -347,10 +348,12 @@ export async function handleStudentNotices(ctx, caller) {
   return { notices: withFiles };
 }
 
-export async function handleUserNotificationsList(ctx, caller) {
+export async function handleUserNotificationsList(ctx, caller, body = {}) {
   requirePasswordChanged(caller);
   if (caller.role === 'student') await reconcileAcademicNotifications(ctx, caller);
   if (['student','staff'].includes(caller.role)) await reconcileAdminNoticeNotifications(ctx,caller);
+  const includeAbsences = allowsAbsenceNotifications(caller, body);
+  if (includeAbsences) await reconcileAttendanceAbsences(ctx, caller);
   const cutoff = new Date(Date.now() - NOTIFICATION_TTL_MS).toISOString();
   const rows = await listAllRows(ctx.tablesDB, 'notifications', [
     Query.equal('user_id', caller.authUserId),
@@ -358,6 +361,7 @@ export async function handleUserNotificationsList(ctx, caller) {
   ]);
   // 3-day expiration policy
   const active = rows.filter(n => {
+    if (isAbsenceNotification(n) && !includeAbsences) return false;
     if (n.expires_at) return new Date(n.expires_at) > new Date();
     return n.$createdAt >= cutoff;
   });
@@ -369,7 +373,7 @@ export async function handleUserNotificationRead(ctx, caller, body) {
   const id = String(body.id || '');
   if (!id) throw new HttpError(400, 'Notification id is required.');
   const row = await ctx.tablesDB.getRow({ databaseId: DB_ID, tableId: 'notifications', rowId: id });
-  if (row.user_id !== caller.authUserId) throw new HttpError(403, 'Not authorized.');
+  if (row.user_id !== caller.authUserId || (isAbsenceNotification(row) && !allowsAbsenceNotifications(caller, body))) throw new HttpError(403, 'Not authorized.');
   const updated = await ctx.tablesDB.updateRow({
     databaseId: DB_ID,
     tableId: 'notifications',
@@ -391,14 +395,14 @@ export async function handleUserNotificationDelete(ctx, caller, body) {
   // Authorize the complete selection before staging any deletion.
   for (const id of ids) {
     const row = await db.getRow({ databaseId: DB_ID, tableId: 'notifications', rowId: id });
-    if (row.$id !== id || row.user_id !== caller.authUserId) throw new HttpError(403, 'Not authorized.');
+    if (row.$id !== id || row.user_id !== caller.authUserId || (isAbsenceNotification(row) && !allowsAbsenceNotifications(caller, body))) throw new HttpError(403, 'Not authorized.');
   }
   const tx = await db.createTransaction({ ttl: 60 });
   if (!tx?.$id) throw new HttpError(503, 'Notification deletion could not start. Try again.');
   try {
     for (const id of ids) {
       const row = await db.getRow({ databaseId: DB_ID, tableId: 'notifications', rowId: id, transactionId: tx.$id });
-      if (row.$id !== id || row.user_id !== caller.authUserId) throw new HttpError(403, 'Not authorized.');
+      if (row.$id !== id || row.user_id !== caller.authUserId || (isAbsenceNotification(row) && !allowsAbsenceNotifications(caller, body))) throw new HttpError(403, 'Not authorized.');
       await db.deleteRow({ databaseId: DB_ID, tableId: 'notifications', rowId: id, transactionId: tx.$id });
     }
     await db.updateTransaction({ transactionId: tx.$id, commit: true });

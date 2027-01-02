@@ -1,5 +1,11 @@
 package com.example.mobile_app
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.app.NotificationManager
+import com.google.firebase.FirebaseApp
+import com.google.firebase.messaging.FirebaseMessaging
+import android.os.Build
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
@@ -7,6 +13,7 @@ import com.tom_roush.pdfbox.text.PDFTextStripper
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.util.UUID
 import java.io.File
 import java.io.IOException
 import java.io.Writer
@@ -17,10 +24,64 @@ class MainActivity : FlutterActivity() {
     private var materialPreviewChannel: MaterialPreviewChannel? = null
     private val attachmentWorker = Executors.newSingleThreadExecutor()
     private val attachmentBusy = AtomicBoolean(false)
+    private var pushPermissionResult: MethodChannel.Result? = null
+    private var fcmTokenRequested = false
+    private val pushPermissionCode = 7321
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         materialPreviewChannel = MaterialPreviewChannel(this, flutterEngine.dartExecutor.binaryMessenger)
+        // No account credentials or FCM tokens are persisted here, only a local binding.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "edutrack.phone_push")
+            .setMethodCallHandler { call, result ->
+                val prefs = getSharedPreferences(EduTrackFcmService.PREFS, MODE_PRIVATE)
+                when (call.method) {
+                    "read" -> {
+                        val installation = getSharedPreferences("edutrack_phone_installation", MODE_PRIVATE)
+                        val deviceId=installation.getString("deviceId",null) ?: UUID.randomUUID().toString().also {
+                            installation.edit().putString("deviceId",it).commit()
+                        }
+                        result.success(mapOf("account" to prefs.getString("account", null), "deviceId" to deviceId))
+                    }
+                    "token" -> {
+                        if (FirebaseApp.getApps(this).isEmpty()) {
+                            result.error("NOT_CONFIGURED", "Phone notifications are not configured.", null)
+                        } else if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                            if(pushPermissionResult!=null) result.error("BUSY","Waiting for notification permission",null)
+                            else {
+                                pushPermissionResult=result
+                                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), pushPermissionCode)
+                            }
+                        } else getPushToken(result)
+                    }
+                    "save" -> {
+                        val id = call.argument<String>("account")
+                        if (id.isNullOrBlank() || id.length > 36) result.error("INVALID", "Invalid account", null)
+                        else if (prefs.edit().putString("account", id).commit()) {
+                            if(FirebaseApp.getApps(this).isNotEmpty()) FirebaseMessaging.getInstance().isAutoInitEnabled=true
+                            result.success(null)
+                        } else result.error("SAVE_FAILED", "Could not save notification preference", null)
+                    }
+                    "clear" -> {
+                        val hadBinding=prefs.contains("account")||fcmTokenRequested
+                        // Locally suppress all old account messages before any network request.
+                        prefs.edit().clear().commit()
+                        val notifications = getSystemService(NotificationManager::class.java)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            notifications?.activeNotifications?.filter { it.notification.channelId == EduTrackFcmService.CHANNEL || it.notification.channelId == "appwrite-push" }
+                                ?.forEach { notifications?.cancel(it.tag, it.id) }
+                        } else notifications?.cancelAll()
+                        if(hadBinding&&FirebaseApp.getApps(this).isNotEmpty()){
+                            val fcm=FirebaseMessaging.getInstance()
+                            fcm.isAutoInitEnabled=false
+                            fcm.deleteToken()
+                        }
+                        fcmTokenRequested=false
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
         PDFBoxResourceLoader.init(applicationContext)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "edutrack.study_attachment")
             .setMethodCallHandler { call, result ->
@@ -81,7 +142,32 @@ class MainActivity : FlutterActivity() {
             }
     }
 
+    private fun getPushToken(result: MethodChannel.Result) {
+        val manager=getSystemService(NotificationManager::class.java)
+        if(manager==null||!manager.areNotificationsEnabled()){
+            result.error("PERMISSION_DENIED","Allow EduTrack notifications in Android settings.",null)
+            return
+        }
+        fcmTokenRequested=true
+        FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
+            if(task.isSuccessful)result.success(task.result)
+            else result.error("UNAVAILABLE","Could not register phone notifications.",null)
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if(requestCode==pushPermissionCode){
+            val result=pushPermissionResult ?: return
+            pushPermissionResult=null
+            if(grantResults.firstOrNull()==PackageManager.PERMISSION_GRANTED)getPushToken(result)
+            else result.error("PERMISSION_DENIED","Allow EduTrack notifications in Android settings.",null)
+        }
+    }
+
     override fun onDestroy() {
+        pushPermissionResult?.error("CANCELLED","Notification registration cancelled",null)
+        pushPermissionResult=null
         materialPreviewChannel?.dispose()
         materialPreviewChannel = null
         attachmentWorker.shutdownNow()

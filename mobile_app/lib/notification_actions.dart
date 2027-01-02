@@ -3,7 +3,7 @@ import 'edutrack_api.dart';
 
 /// Only removes a personal inbox selection after a fresh server-verified
 /// password; never modifies a notice, assignment, or other user's inbox.
-Future<bool> deletePersonalNotifications(BuildContext context,List<String> ids) async {
+Future<bool> deletePersonalNotifications(BuildContext context,List<String> ids,{bool includeAttendanceAbsence=false}) async {
   final selection=ids.toSet().toList();
   if(selection.isEmpty || selection.length>1000 || selection.any((id)=>id.trim().isEmpty)){
     throw StateError('Select between 1 and 1000 synced notifications.');
@@ -31,7 +31,7 @@ Future<bool> deletePersonalNotifications(BuildContext context,List<String> ids) 
     if(!context.mounted) return false;
     final batch=selection.skip(offset).take(20).toList();
     try{
-      final result=await EduTrackApi.instance.request('notifications.delete',payload:{'ids':batch,'confirmPassword':password});
+      final result=await EduTrackApi.instance.request('notifications.delete',payload:{'ids':batch,'confirmPassword':password,if(includeAttendanceAbsence)'includeAttendanceAbsence':true});
       if(result['deletedCount']!=batch.length)throw StateError('The server did not confirm this batch.');
       deleted+=batch.length;
     }catch(error){
@@ -66,12 +66,12 @@ Future<bool> changeStudentContentVisibility(BuildContext context,String entityTy
 }
 
 /// Read only the fetched, unread inbox records. Failed requests remain unread.
-Future<List<Map<String,dynamic>>> readVisibleNotifications(List<Map<String,dynamic>> rows) async {
+Future<List<Map<String,dynamic>>> readVisibleNotifications(List<Map<String,dynamic>> rows,{bool includeAttendanceAbsence=false}) async {
   Future<Map<String,dynamic>> readOne(Map<String,dynamic> row) async {
     final id=row[r'$id'];
     if(row['is_read']!=false||id is! String||id.isEmpty)return row;
     try {
-      final result=await EduTrackApi.instance.request('notifications.markRead',payload:{'id':id});
+      final result=await EduTrackApi.instance.request('notifications.markRead',payload:{'id':id,if(includeAttendanceAbsence)'includeAttendanceAbsence':true});
       final confirmed=result['notification'];
       if(confirmed is Map&&confirmed[r'$id']==id&&confirmed['is_read']==true)return {...row,'is_read':true};
     }catch(_){ /* Retry on next open. */ }

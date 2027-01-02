@@ -1,0 +1,153 @@
+{
+  "status": "review-only; no live changes",
+  "databaseId": "edutrack_db",
+  "table": {
+    "id": "phone_push_devices",
+    "name": "Private phone notification devices",
+    "permissions": [],
+    "rowSecurity": false,
+    "columns": [
+      {
+        "key": "user_id",
+        "type": "varchar",
+        "size": 36,
+        "required": true
+      },
+      {
+        "key": "device_id",
+        "type": "varchar",
+        "size": 36,
+        "required": true
+      },
+      {
+        "key": "token",
+        "type": "varchar",
+        "size": 2048,
+        "required": true
+      },
+      {
+        "key": "token_hash",
+        "type": "varchar",
+        "size": 64,
+        "required": true
+      },
+      {
+        "key": "expires_at",
+        "type": "datetime",
+        "required": true
+      }
+    ],
+    "indexes": [
+      {
+        "key": "user_expiry",
+        "type": "key",
+        "columns": [
+          "user_id",
+          "expires_at"
+        ]
+      },
+      {
+        "key": "token_unique",
+        "type": "unique",
+        "columns": [
+          "token_hash"
+        ]
+      },
+      {
+        "key": "device_expiry",
+        "type": "key",
+        "columns": [
+          "expires_at"
+        ]
+      }
+    ]
+  },
+  "outbox": {
+    "id": "phone_push_jobs",
+    "name": "Private Firebase publication outbox",
+    "permissions": [],
+    "rowSecurity": false,
+    "columns": [
+      {
+        "key": "kind",
+        "type": "varchar",
+        "size": 16,
+        "required": true
+      },
+      {
+        "key": "source_id",
+        "type": "varchar",
+        "size": 36,
+        "required": true
+      },
+      {
+        "key": "publisher_role",
+        "type": "varchar",
+        "size": 16,
+        "required": true
+      },
+      {
+        "key": "publisher_id",
+        "type": "varchar",
+        "size": 36,
+        "required": true
+      },
+      {
+        "key": "scope_hash",
+        "type": "varchar",
+        "size": 64,
+        "required": true
+      },
+      {
+        "key": "status",
+        "type": "varchar",
+        "size": 32,
+        "required": true
+      },
+      {
+        "key": "published_at",
+        "type": "datetime",
+        "required": true
+      },
+      {
+        "key": "expires_at",
+        "type": "datetime",
+        "required": true
+      },
+      {
+        "key": "retain_until",
+        "type": "datetime",
+        "required": true
+      },
+      {
+        "key": "accepted_count",
+        "type": "integer",
+        "required": true
+      },
+      {
+        "key": "failed_count",
+        "type": "integer",
+        "required": true
+      }
+    ],
+    "indexes": [
+      {
+        "key": "job_retention",
+        "type": "key",
+        "columns": [
+          "retain_until"
+        ]
+      }
+    ]
+  },
+  "functionEvent": {
+    "functionId": "edutrack-api",
+    "event": "tablesdb.edutrack_db.tables.phone_push_jobs.rows.*.create",
+    "applyOnlyAfterApproval": true,
+    "mustVerifyExactPlatformMetadataInIsolatedTest": true
+  },
+  "retention": {
+    "devices": "35-day validity; hourly private transaction-checked sweep at most 20 per run; account deletion/archival removes verified owned records",
+    "jobs": "7-day operational status retention; hourly private sweep at most 20 per run"
+  }
+}

@@ -1,5 +1,6 @@
 import { ID, Query } from 'node-appwrite';
 import { isComplaintAudit } from './complaints.js';
+import { isAbsenceAudit } from './attendance-absence-notifications.js';
 import { DB_ID, HttpError, requireRole, requirePasswordChanged, verifyPermanentPassword } from './helpers.js';
 
 const HIDE_ACTION = 'admin_activity_dismissed';
@@ -47,7 +48,7 @@ export async function handleAdminActivityList(ctx, caller, body = {}) {
       queries: [Query.orderDesc('$createdAt'), Query.limit(PAGE), Query.offset(page * PAGE)]
     });
     for (const row of result.rows) {
-      if (row.action === HIDE_ACTION || hidden.has(row.$id) || isComplaintAudit(row)) continue;
+      if (row.action === HIDE_ACTION || hidden.has(row.$id) || isComplaintAudit(row) || isAbsenceAudit(row)) continue;
       // Notification display needs no raw security details or credentials.
       logs.push({$id:row.$id, action:row.action, entity_type:row.entity_type, $createdAt:row.$createdAt});
       if (logs.length >= raw) return {logs, total:logs.length};
@@ -69,7 +70,7 @@ export async function handleAdminActivityDismiss(ctx, caller, body = {}, verify 
   if (!verified) throw new HttpError(401, 'Password confirmation failed.');
   for (const id of ids) {
     const row = await ctx.tablesDB.getRow({databaseId:DB_ID,tableId:'audit_logs',rowId:id});
-    if (row.$id !== id || row.action === HIDE_ACTION || isComplaintAudit(row)) throw new HttpError(400, 'Select only visible activity notifications.');
+    if (row.$id !== id || row.action === HIDE_ACTION || isComplaintAudit(row) || isAbsenceAudit(row)) throw new HttpError(400, 'Select only visible activity notifications.');
   }
   // Append a private preference record; never delete or mutate the source audit rows.
   await ctx.tablesDB.createRow({

@@ -55,3 +55,6 @@ app.*.map.json
 **/ephemeral/
 **/.kotlin/
 website/
+
+# Firebase Android client config; supply on the build machine.
+/android/app/google-services.json

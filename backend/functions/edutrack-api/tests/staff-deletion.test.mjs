@@ -20,6 +20,7 @@ function fixture({badPassword=false,wrongRole=false,shared=false,failAuth=false,
   study_materials:[{$id:'material',uploaded_by:'staff-auth'}],file_attachments:[{$id:'file',uploaded_by:'staff-auth'}],
   temporary_credentials:[{$id:'credential1',account_id:'staff-1',account_role:'staff',login_id:'old-st001',status:'revoked'},
    {$id:'credential2',account_id:'staff-1',account_role:'student',login_id:'old-st001',status:'revoked'}],
+  phone_push_devices:[{$id:'dev1',user_id:'staff-auth'},{$id:'dev2',user_id:'other-auth'}],
   notifications:[{$id:'notification1',user_id:'staff-auth'},{$id:'notification2',user_id:'other-auth'}],
   auth_rate_limits:[{$id:'rate1',rate_key:sha256Hex('login:st001')}],audit_logs:[]
  };
@@ -34,7 +35,7 @@ function fixture({badPassword=false,wrongRole=false,shared=false,failAuth=false,
  const stage=(op,transactionId)=>transactionId?txs.get(transactionId).push(op):apply(op);
  const db={
   getRow:async({tableId,rowId})=>{const r=data[tableId].find(x=>x.$id===rowId);if(!r)throw error('row_not_found');return {...r};},
-  listRows:async({tableId,queries=[]})=>{let rows=data[tableId].slice();const qs=queries.map(JSON.parse);for(const q of qs)if(q.method==='equal')rows=rows.filter(r=>q.values.includes(r[q.attribute]));const offset=qs.find(q=>q.method==='offset')?.values[0]||0,limit=qs.find(q=>q.method==='limit')?.values[0]||100;return {total:rows.length,rows:rows.slice(offset,offset+limit).map(r=>({...r}))};},
+  listRows:async({tableId,queries=[]})=>{if(!data[tableId])throw error('table_not_found');let rows=data[tableId].slice();const qs=queries.map(JSON.parse);for(const q of qs)if(q.method==='equal')rows=rows.filter(r=>q.values.includes(r[q.attribute]));const offset=qs.find(q=>q.method==='offset')?.values[0]||0,limit=qs.find(q=>q.method==='limit')?.values[0]||100;return {total:rows.length,rows:rows.slice(offset,offset+limit).map(r=>({...r}))};},
   createRow:async({tableId,rowId,data:values,transactionId})=>stage({kind:'create',tableId,rowId,values},transactionId),
   updateRow:async({tableId,rowId,data:values,transactionId})=>{stage({kind:'update',tableId,rowId,values},transactionId);return {...data[tableId].find(r=>r.$id===rowId),...values};},
   deleteRow:async({tableId,rowId,transactionId})=>stage({kind:'delete',tableId,rowId},transactionId),
@@ -56,7 +57,7 @@ test('confirmed staff removal archives personal profile while preserving academi
  assert.equal((await handleAdminAccountsDelete(f.ctx,admin,body)).deletedCount,1);
  const row=f.data.staff.find(r=>r.$id==='staff-1');assert.equal(row.auth_user_id,null);assert.equal(row.full_name,'Former staff');assert.equal(row.phone,null);assert.equal(row.account_status,'inactive');assert(row.archived_at);assert(!row.employee_id.includes('st001'));assert(!row.email.includes('teacher'));
  assert.equal(f.users.has('staff-auth'),false);assert.deepEqual(f.data.temporary_credentials.map(r=>r.$id),['credential2']);
- assert.deepEqual(f.data.notifications.map(r=>r.$id),['notification2']);assert.equal(f.data.auth_rate_limits.length,0);
+ assert.deepEqual(f.data.notifications.map(r=>r.$id),['notification2']);assert.deepEqual(f.data.phone_push_devices.map(r=>r.$id),['dev2']);assert.equal(f.data.auth_rate_limits.length,0);
  assert.equal(f.data.class_assignments[0].is_active,false);assert.equal(f.data.class_assignments[1].is_active,true);
  assert.equal(f.data.staff_class_selections[0].is_active,false);assert.equal(f.data.staff_class_selections[1].is_active,true);
  assert.equal(f.data.departments[0].hod_staff_id,null);assert.equal(f.data.departments[1].hod_staff_id,'staff-2');
@@ -111,3 +112,5 @@ test('staff account removal preserves published role-only complaint and cleans p
  assert(files.has('published-file'));assert(!files.has('draft-file'));
  assert(!f.users.has('staff-auth'));
 });
+
+test('staff removal works before optional push schema is installed',async()=>{const f=fixture();delete f.data.phone_push_devices;assert.equal((await handleAdminAccountsDelete(f.ctx,admin,body)).deletedCount,1);});
