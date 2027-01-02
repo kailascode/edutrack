@@ -1256,33 +1256,36 @@ td select {
 .complaint-draft-actions,.complaint-progress{display:grid;gap:8px;margin:12px 0;overflow-wrap:anywhere}
 .complaint-progress progress{width:100%}
 
-/* Staff/student academic list: file details and controls live on separate rows,
-   so long names and wide buttons cannot squeeze or overlap the title. */
-.managed-item.staff-managed-item{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:start;gap:12px;min-width:0}
-.staff-managed-leading{display:flex;align-items:center;gap:9px;min-width:0;flex-shrink:0}
+/* Material details and actions stay in normal flow, on separate rows. */
+.managed-item.staff-managed-item{display:grid;grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"leading details controls";align-items:start;gap:12px;min-width:0}
+.staff-managed-leading{grid-area:leading;display:flex;align-items:center;gap:9px;min-width:0;flex-shrink:0}
 .staff-managed-leading input[type="checkbox"]{width:16px;height:16px;min-width:16px;margin:0;padding:0;flex-shrink:0;accent-color:var(--primary)}
-.staff-managed-details{min-width:0;max-width:100%;overflow-wrap:anywhere}
-.staff-managed-controls{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:6px;min-width:0}
+.staff-managed-details{grid-area:details;min-width:0;max-width:100%;overflow-wrap:anywhere;position:static}
+.staff-managed-controls{grid-area:controls;display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:6px;min-width:0;position:static}
 .staff-managed-controls button{max-width:100%;white-space:normal;overflow-wrap:anywhere}
-.managed-file-list{display:grid;gap:9px;margin-top:9px;min-width:0}
-.managed-file{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;min-width:0;max-width:100%}
-.managed-file-details{display:flex;align-items:flex-start;gap:6px;min-width:0}
+.managed-file-list{display:grid;gap:12px;margin-top:9px;min-width:0}
+.managed-file{display:grid;grid-template-columns:minmax(0,1fr);grid-template-areas:"file-details" "file-actions";gap:6px;min-width:0;max-width:100%}
+.managed-file-details{grid-area:file-details;display:flex;align-items:flex-start;gap:6px;min-width:0;position:static}
 .managed-file-details>svg{flex-shrink:0;margin-top:2px}
 .managed-file-text{display:flex;flex-wrap:wrap;align-items:baseline;column-gap:5px;row-gap:2px;min-width:0;max-width:100%}
 .managed-file-name{min-width:0;max-width:100%;overflow-wrap:anywhere}
-.managed-file-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0;max-width:100%;margin-top:2px}
-.managed-file-actions button{max-width:100%;min-width:0;min-height:36px;padding:7px 10px;white-space:normal;overflow-wrap:anywhere}
+.managed-file-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0;max-width:100%;margin-top:2px;position:static}
+.managed-file>.managed-file-actions{grid-area:file-actions}
+.managed-file-actions button{position:static;max-width:100%;min-width:0;min-height:40px;padding:7px 10px;white-space:normal;overflow-wrap:anywhere}
 .managed-file-actions svg,.staff-managed-controls svg{flex-shrink:0}
 @media(max-width:600px){
-  .managed-item.staff-managed-item{grid-template-columns:auto minmax(0,1fr);gap:8px;padding:14px 0}
-  .staff-managed-leading{gap:6px}
+  .managed-item.staff-managed-item{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"leading controls" "details details";gap:8px;padding:14px 0}
+  .staff-managed-leading{gap:8px;min-height:40px}
   .staff-managed-leading .managed-item-icon{width:32px;height:32px;border-radius:8px}
   .staff-managed-leading .managed-item-icon svg{width:19px;height:19px}
-  .staff-managed-controls{grid-column:2;justify-content:flex-start}
-  .managed-file-actions{width:100%;gap:5px}
-  .managed-file-actions button{padding:7px 9px;font-size:12px}
+  .staff-managed-controls{justify-content:flex-end;max-width:50vw}
+  .staff-managed-controls button{min-height:40px}
+  .managed-file-actions{width:100%;gap:6px}
+  .managed-file-actions button{padding:8px 12px;font-size:13px}
+  .list-toolbar .selection-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+  .list-toolbar .selection-actions button{width:100%;min-width:0;min-height:40px;white-space:normal;overflow-wrap:anywhere}
+  .list-toolbar .selection-actions .danger-button{grid-column:1/-1}
 }
-
 /* Complaint Box is a feed first; the compose action never covers its content. */
 .complaint-box .complaint-feed-header{align-items:center;gap:8px;margin-bottom:14px}
 .complaint-feed-header>div:first-child{min-width:0}

@@ -725,9 +725,9 @@ export function StaffListManager({
                         <Paperclip size={14} aria-hidden="true" />
                         <div className="managed-file-text"><span className="managed-file-name">{file.name}</span><span className="muted small-text">({formatFileSize(file.size)})</span></div>
                       </div>
-                      <div className="material-download-actions managed-file-actions">
+                      <div className="managed-file-actions">
                         {allowPreview && <button type="button" className="secondary" onClick={()=>setPreviewFile(file)} disabled={!file.attachmentId} aria-label={`View ${file.name}`}>View</button>}
-                        <button type="button" className="secondary" onClick={() => downloadMaterial(item, file)} title={`Download ${file.name}`} aria-label={`Download ${file.name}`} disabled={!file.attachmentId}>
+                        <button type="button" className="secondary" onClick={() => downloadMaterial(item, file)} aria-label={`Download ${file.name}`} disabled={!file.attachmentId}>
                           <Download size={16} /> Download
                         </button>
                       </div>
@@ -736,7 +736,7 @@ export function StaffListManager({
                 </div>
               )}
               {allowDownload && !item.files?.length && (
-                <div className="material-download-actions managed-file-actions">
+                <div className="managed-file-actions">
                   <button type="button" className="secondary" onClick={() => downloadMaterial(item)}><Download size={16} /> Download</button>
                 </div>
               )}
@@ -745,7 +745,7 @@ export function StaffListManager({
             {((onSubmitAssignment && item.canSubmit) || onRename || !readOnly) && <div className="staff-managed-controls">
               {onSubmitAssignment && item.canSubmit && <button className="secondary" onClick={() => onSubmitAssignment(item)}>Submit work</button>}
               {onRename && <button type="button" className="secondary" disabled={mutationBusy} onClick={() => { setRenameTarget(item); setRenameTitle(item.title); }}><Edit size={16} /> Edit Name</button>}
-              {!readOnly && <button type="button" className={personalAction === "restore" ? "secondary" : "icon-button danger-text"} title={personalAction === "restore" ? "Restore" : personalAction === "hide" ? "Remove from My List" : "Delete"} aria-label={`${personalAction === "restore" ? "Restore" : personalAction === "hide" ? "Remove" : "Delete"} ${item.title}`} disabled={mutationBusy} onClick={() => requestDelete([item.id])}>{personalAction === "restore" ? "Restore" : <Trash2 size={17} />}</button>}
+              {!readOnly && <button type="button" className={personalAction === "restore" ? "secondary" : "icon-button danger-text"} aria-label={`${personalAction === "restore" ? "Restore" : personalAction === "hide" ? "Remove" : "Delete"} ${item.title}`} aria-description={personalAction === "hide" ? "Remove from My List" : undefined} disabled={mutationBusy} onClick={() => requestDelete([item.id])}>{personalAction === "restore" ? "Restore" : <Trash2 size={17} />}</button>}
             </div>}
           </div>
         ))}
