@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer } from 'vite';
-import { complaintView, missingComplaintSlots, prepareComplaintFiles, completeComplaintDraft, compactComplaintText, ownComplaintIds, visibleComplaintSelection, deleteOwnComplaints, todayIndiaDate, complaintExpiryIso, complaintExpiryLabel } from '../src/complaintBoxData.js';
+import { complaintView, missingComplaintSlots, prepareComplaintFiles, completeComplaintDraft, compactComplaintText, ownComplaintIds, visibleComplaintSelection, deleteOwnComplaints, todayIndiaDate, complaintExpiryIso, complaintExpiryLabel, openPublishedComplaint, mergeComplaintViewCount, fetchComplaintUnreadCount, sequenceComplaintViewCount } from '../src/complaintBoxData.js';
 const sample={id:'internal-record-id',body:'Campus library needs a working fan.',authorRole:'student',createdAt:'2027-01-01T12:30:00Z',status:'published',expectedAttachments:1,
   attachments:[{attachmentId:'attachment-id',fileName:'complaint-attachment-1.png',fileSize:32}],isMine:false,canDelete:false,
   ownerId:'private-owner-id',authorName:'Private Name',email:'private@example.test'};
@@ -142,4 +142,74 @@ test("complaint expiry requires a valid today/future Indian date and encodes the
   assert.throws(()=>complaintExpiryIso("2027-02-30",now),/valid future/);
   assert.equal(complaintView(sample).expiresAt,null);
   assert.equal(complaintExpiryLabel(complaintView({...sample,expiresAt:"2027-01-02T18:29:59.999Z"}).expiresAt),"2 Jan 2027");
+});
+test("anonymous aggregate opens are authenticated and only published complaint detail opens are accepted",async()=>{
+  const projected=complaintView({...sample,viewCount:7,viewerIds:["private-viewer-id"],viewers:[{name:"Private Viewer"}]});
+  assert.equal(projected.viewCount,7);
+  assert.equal(Object.hasOwn(projected,"viewerIds"),false);
+  assert.equal(Object.hasOwn(projected,"viewers"),false);
+  for(const invalid of [undefined,null,-1,1.2,"2",Infinity])assert.equal(complaintView({...sample,viewCount:invalid}).viewCount,null);
+  assert.equal(complaintView({...sample,status:"draft",viewCount:7}).viewCount,null);
+  const calls=[];
+  const send=async(action,payload,auth)=>{
+    calls.push({action,payload,auth});return {id:sample.id,viewCount:8,viewerIds:["private-viewer-id"]};
+  };
+  assert.equal(await openPublishedComplaint(send,projected),8);
+  assert.deepEqual(calls,[{action:"complaints.open",payload:{id:sample.id},auth:true}]);
+  assert.equal(await openPublishedComplaint(send,{...projected,status:"draft"}),null);
+  assert.equal(await openPublishedComplaint(send,{...projected,status:"deleting"}),null);
+  assert.equal(calls.length,1);
+  await assert.rejects(openPublishedComplaint(async()=>({id:"different",viewCount:9}),projected),/not confirmed/);
+  await assert.rejects(openPublishedComplaint(async()=>({id:sample.id,viewCount:-1}),projected),/not confirmed/);
+  assert.equal(mergeComplaintViewCount(projected,8).viewCount,8);
+  assert.equal(mergeComplaintViewCount(projected,1).viewCount,1);
+  const accepted=new Map();
+  assert.equal(sequenceComplaintViewCount({...projected,viewCount:10},3,accepted).viewCount,10);
+  assert.equal(sequenceComplaintViewCount({...projected,viewCount:8},2,accepted).viewCount,10);
+  assert.equal(sequenceComplaintViewCount({...projected,viewCount:4},4,accepted).viewCount,4);
+  assert.equal(sequenceComplaintViewCount({...projected,viewCount:null},5,accepted).viewCount,null);
+  assert.equal(mergeComplaintViewCount(projected,null).viewCount,7);
+  const unreadCalls=[];
+  assert.equal(await fetchComplaintUnreadCount(async(action,payload,auth)=>{unreadCalls.push({action,payload,auth});return {unreadCount:4};}),4);
+  assert.deepEqual(unreadCalls,[{action:"complaints.unread.count",payload:{},auth:true}]);
+  await assert.rejects(fetchComplaintUnreadCount(async()=>({unreadCount:"4"})),/not confirmed/);
+});
+
+test("complaint cards and details show aggregate with no identities, Staff and Student alone have server unread badges",async()=>{
+  const vite=await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:"custom"});
+  try{
+    const {ComplaintListView,ComplaintDetails}=await vite.ssrLoadModule("/src/ComplaintBox.jsx");
+    const {ComplaintUnreadBadge}=await vite.ssrLoadModule("/src/App.jsx");
+    const item=complaintView({...sample,viewCount:3,viewers:[{name:"private-viewer-name"}]});
+    let opened=0;
+    const row=ComplaintListView({items:[item],onOpen(id){assert.equal(id,item.id);opened++;}});
+    assert.equal(opened,0);
+    row.props.children[0].props.onClick();
+    assert.equal(opened,1);
+    const list=renderToStaticMarkup(createElement(ComplaintListView,{items:[item],onOpen(){}}));
+    assert.match(list,/aria-label="3 unique staff\/student viewers"/);
+    assert.doesNotMatch(list,/private-viewer-name|private-owner-id|Private Name/);
+    const detail=renderToStaticMarkup(createElement(ComplaintDetails,{item,onClose(){},onDelete(){},onPreview(){},onDownload(){}}));
+    assert.match(detail,/3 unique staff\/student viewers/);
+    assert.doesNotMatch(detail,/private-viewer-name|private-owner-id|Private Name/);
+    const draft=renderToStaticMarkup(createElement(ComplaintListView,{items:[{...item,status:"draft"}],draft:true,onOpen(){}}));
+    assert.doesNotMatch(draft,/complaint-view-count/);
+    const missing=renderToStaticMarkup(createElement(ComplaintListView,{items:[complaintView(sample)],onOpen(){}}));
+    assert.match(missing,/View count unavailable/);
+    assert.doesNotMatch(missing,/0 unique staff\/student/);
+    const badge=renderToStaticMarkup(createElement(ComplaintUnreadBadge,{count:5}));
+    assert.match(badge,/class="notification-count" aria-label="5 unread complaints">5/);
+    for(const count of [null,0])assert.equal(renderToStaticMarkup(createElement(ComplaintUnreadBadge,{count})),"");
+  }finally{await vite.close();}
+  const app=await readFile(new URL("../src/App.jsx",import.meta.url),"utf8");
+  const admin=await readFile(new URL("../src/AdminWorkspace.jsx",import.meta.url),"utf8");
+  const box=await readFile(new URL("../src/ComplaintBox.jsx",import.meta.url),"utf8");
+  const css=await readFile(new URL("../src/App.css",import.meta.url),"utf8");
+  assert.equal([...app.matchAll(/name==="Complaint Box"&&<ComplaintUnreadBadge/g)].length,2);
+  assert.equal([...app.matchAll(/role="(?:Staff|Student)" onUnreadChanged=\{complaintUnread.refresh\}/g)].length,2);
+  assert.match(app,/if\(active==="Home"\|\|active==="Complaint Box"\)refresh\(\)/);
+  assert.doesNotMatch(admin,/ComplaintUnreadBadge|complaints.unread.count/);
+  assert.match(box,/function openDetails\(id\)[\s\S]*if\(item.status!=="published"\)return;[\s\S]*openPublishedComplaint\(send,item\)/);
+  assert.equal([...box.matchAll(/openPublishedComplaint\(send,item\)/g)].length,1);
+  assert.match(css,/\.complaint-view-count\{[^}]*flex-wrap:wrap/);
 });

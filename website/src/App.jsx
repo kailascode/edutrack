@@ -4,12 +4,13 @@ import StudentAIChat from "./StudentAIChat";
 import MaterialPreview from "./MaterialPreview.jsx";
 import MaterialViewers from "./MaterialViewers.jsx";
 import ComplaintBox from "./ComplaintBox.jsx";
+import { fetchComplaintUnreadCount } from "./complaintBoxData.js";
 import { unreadCount, readVisibleNotifications } from "./notificationRead.js";
 import { MANAGED_LIST_BATCH_LIMIT, canManageListItem, visibleManagedSelection, staffNoticeInfo } from "./managedListSelection.js";
 import { canRestoreWebsiteSession, markWebsiteSignIn, clearWebsiteSignIn, websiteSessionAccount } from "./websiteSessionMarker.js";
 import useWorkspaceHistory from "./useWorkspaceHistory";
 import * as XLSX from "xlsx";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   changeEduTrackPassword,
   execute, deleteNotificationBatches, preparePrivateAttachments, attachPrivateFiles, downloadPrivateAttachment,
@@ -1115,8 +1116,32 @@ function StaffTimetable() {
     </table></div>
   </section>;
 }
+// The private unread badge is scoped to the signed-in workspace. Only
+// authenticated server totals can change it; feed listing never marks read.
+function useComplaintUnread(active) {
+  const [count,setCount]=useState(null);
+  const request=useRef(0);
+  const refresh=useCallback(()=>{
+    const current=++request.current;
+    fetchComplaintUnreadCount(execute).then(value=>{
+      if(current===request.current)setCount(value);
+    }).catch(()=>{
+      if(current===request.current)setCount(null);
+    });
+  },[]);
+  const invalidate=useCallback(()=>{request.current++;},[]);
+  useEffect(()=>{
+    if(active==="Home"||active==="Complaint Box")refresh();
+    return invalidate;
+  },[active,refresh,invalidate]);
+  return {count,refresh};
+}
+export function ComplaintUnreadBadge({count}){
+  return count>0?<span className="notification-count" aria-label={count+" unread complaints"}>{count}</span>:null;
+}
 function StaffWorkspace({ userId, onSignOut }) {
   const [active, setActive] = useState("Home");
+  const complaintUnread=useComplaintUnread(active);
   const notificationPage = useRef(false);
   const [classes, setClasses] = useState([]);
   const [lists, setLists] = useState({ Notifications: [], "Study Materials": [], Notices: [], Assignments: [] });
@@ -1244,6 +1269,7 @@ function StaffWorkspace({ userId, onSignOut }) {
         description="Upload and manage learning resources."
         items={lists["Study Materials"]}
         allowViewers
+        allowPreview
         classes={classes} onPublish={publishMaterial}
         onRename={async (id,title) => {
           const {material}=await execute("staff.materials.rename",{id,title},true);
@@ -1279,7 +1305,7 @@ function StaffWorkspace({ userId, onSignOut }) {
     ),
 
     "AI Assistant": <section className="panel ai-panel"><div className="ai-heading"><Bot size={30} /><div><h2>EduTrack AI Assistant</h2><p className="muted">Your academic assistant</p></div></div><div className="ai-message"><Bot size={22} /><p>Hello! I’m the EduTrack AI Assistant. AI integration is not connected yet. Once your backend AI service is connected, you can ask academic and college-related questions here.</p></div><div className="ai-input"><input disabled placeholder="AI assistant integration is not connected yet" /><button className="primary" disabled><Plus size={17} /></button></div></section>,
-    "Complaint Box": <ComplaintBox role="Staff" />,
+    "Complaint Box": <ComplaintBox role="Staff" onUnreadChanged={complaintUnread.refresh} />,
     "Settings": <SettingsPage role="Staff" userId={userId} onSignOut={onSignOut} resetMode />
   };
 
@@ -1304,7 +1330,7 @@ function StaffWorkspace({ userId, onSignOut }) {
           <div className="student-tile-grid">
             {quickTiles.map(([name, IconComponent]) => (
               <button className="student-tile" key={name} onClick={() => openPage(name)}>
-                <div className="module-icon"><IconComponent size={26} />{name==="Notifications"&&unreadCount(lists.Notifications)>0&&<span className="notification-count" aria-label={unreadCount(lists.Notifications)+" notifications"}>{unreadCount(lists.Notifications)}</span>}</div>
+                <div className="module-icon"><IconComponent size={26} />{name==="Notifications"&&unreadCount(lists.Notifications)>0&&<span className="notification-count" aria-label={unreadCount(lists.Notifications)+" notifications"}>{unreadCount(lists.Notifications)}</span>}{name==="Complaint Box"&&<ComplaintUnreadBadge count={complaintUnread.count}/>}</div>
                 <strong>{name}</strong><span>Open section</span>
               </button>
             ))}
@@ -1362,6 +1388,7 @@ function GenericModule({ active, students, setStudents, staff, setStaff, departm
 
 function StudentWorkspace({ userId, onSignOut }) {
   const [active, setActive] = useState("Home");
+  const complaintUnread=useComplaintUnread(active);
   const [attendanceDate, setAttendanceDate] = useState(new Date().toISOString().slice(0, 10));
   const [lists, setLists] = useState({ Assignments: [], "Study Materials": [], Notifications: [], Notices: [] });
   const [hiddenContent,setHiddenContent]=useState(null);
@@ -1501,7 +1528,7 @@ function StudentWorkspace({ userId, onSignOut }) {
           <div className="student-tile-grid">
             {tiles.map(([name, IconComponent]) => (
               <button className="student-tile" key={name} onClick={() => openPage(name)}>
-                <div className="module-icon"><IconComponent size={26} />{name==="Notifications"&&unreadCount(lists.Notifications)>0&&<span className="notification-count" aria-label={unreadCount(lists.Notifications)+" notifications"}>{unreadCount(lists.Notifications)}</span>}</div>
+                <div className="module-icon"><IconComponent size={26} />{name==="Notifications"&&unreadCount(lists.Notifications)>0&&<span className="notification-count" aria-label={unreadCount(lists.Notifications)+" notifications"}>{unreadCount(lists.Notifications)}</span>}{name==="Complaint Box"&&<ComplaintUnreadBadge count={complaintUnread.count}/>}</div>
                 <strong>{name}</strong>
                 <span>Open section</span>
               </button>
@@ -1618,7 +1645,7 @@ function StudentWorkspace({ userId, onSignOut }) {
             </>
           )}
 
-          {active === "Complaint Box" && <ComplaintBox role="Student" />}
+          {active === "Complaint Box" && <ComplaintBox role="Student" onUnreadChanged={complaintUnread.refresh} />}
           {active === "AI Assistant" && <StudentAIChat />}
 
           {active === "Settings" && (

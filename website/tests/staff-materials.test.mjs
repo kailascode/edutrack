@@ -25,3 +25,19 @@ test('study materials offer title upload, edit name and selected delete while st
     assert.doesNotMatch(readOnly,/Edit Name|type="checkbox"|Upload Study Material/);
   } finally {await vite.close();}
 });
+test("staff file View is separate from the student opening roster and never enables student receipt tracking",async()=>{
+  const vite=await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:"custom"});
+  try{
+    const {StaffListManager}=await vite.ssrLoadModule("/src/App.jsx");
+    const props={title:"Study Materials",items:[{id:"m1",title:"Fixture notes",files:[{attachmentId:"a1",name:"fixture.txt"}]}],setItems(){},allowPreview:true,allowViewers:true};
+    const html=renderToStaticMarkup(createElement(StaffListManager,props));
+    assert.match(html,/aria-label="View fixture.txt">View/);
+    assert.match(html,/aria-label="Download fixture.txt"/);
+    assert.match(html,/aria-label="View student opening status for Fixture notes"/);
+    assert.doesNotMatch(html,/may be recorded and visible to the uploading staff member/);
+  }finally{await vite.close();}
+  const src=await readFile(new URL("../src/App.jsx",import.meta.url),"utf8");
+  assert.match(src,/items=\{lists\["Study Materials"\]\}\s*allowViewers\s*allowPreview/);
+  assert.equal([...src.matchAll(/discloseMaterialTracking=\{active === "Study Materials"\}/g)].length,1);
+  assert.match(src,/recordMaterialOpen=\{discloseMaterialTracking\}/);
+});

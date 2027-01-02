@@ -19,7 +19,7 @@ export function complaintView(row) {
   const expiresAt=row.expiresAt??null;
   if(expiresAt!==null&&(typeof expiresAt!=="string"||!Number.isFinite(Date.parse(expiresAt))))throw new Error("Invalid complaint expiry.");
   return {id:row.id,body:row.body,authorRole:row.authorRole,createdAt:row.createdAt,expiresAt,
-    status:row.status,expectedAttachments,attachments,canDelete:row.canDelete===true,isMine:row.isMine===true};
+    status:row.status,expectedAttachments,attachments,canDelete:row.canDelete===true,isMine:row.isMine===true,viewCount:row.status==="published" ? validComplaintViewCount(row.viewCount) : null};
 }
 export function roleLabel(role){return role==="staff"?"Staff":"Student";}
 export function compactComplaintText(text){const compact=String(text).replace(/\s+/g," ").trim();return compact.length>110?compact.slice(0,107)+"...":compact;}
@@ -96,4 +96,39 @@ export function complaintExpiryIso(date,now=Date.now()){
 export function complaintExpiryLabel(expiresAt){
   if(!expiresAt)return null;
   return new Intl.DateTimeFormat("en-IN",{timeZone:"Asia/Kolkata",day:"numeric",month:"short",year:"numeric"}).format(new Date(expiresAt));
+}
+// Only the server-confirmed aggregate is projected. Missing or malformed data
+// stays unavailable instead of implying that no one has opened the complaint.
+export function validComplaintViewCount(value){
+  return Number.isSafeInteger(value)&&value>=0?value:null;
+}
+export async function openPublishedComplaint(send,item){
+  if(item?.status!=="published"||typeof item.id!=="string"||!item.id)return null;
+  const response=await send("complaints.open",{id:item.id},true);
+  const count=validComplaintViewCount(response?.viewCount);
+  if(response?.id!==item.id||count===null)throw new Error("Complaint view count was not confirmed.");
+  return count;
+}
+export function mergeComplaintViewCount(item,confirmed){
+  const count=validComplaintViewCount(confirmed);
+  if(item.status!=="published"||count===null)return item;
+  return {...item,viewCount:count};
+}
+
+export async function fetchComplaintUnreadCount(send){
+  const response=await send("complaints.unread.count",{},true);
+  const count=validComplaintViewCount(response?.unreadCount);
+  if(count===null)throw new Error("Unread complaint count was not confirmed.");
+  return count;
+}
+
+// A response that began earlier must not overwrite a newer accepted count.
+// A fresh authoritative list can report a lower count (e.g. receipt cleanup).
+export function sequenceComplaintViewCount(item,sequence,accepted){
+  if(item.status!=="published")return item;
+  const previous=accepted.get(item.id);
+  if(previous&&previous.sequence>sequence)return {...item,viewCount:previous.count};
+  const count=validComplaintViewCount(item.viewCount);
+  accepted.set(item.id,{sequence,count});
+  return {...item,viewCount:count};
 }

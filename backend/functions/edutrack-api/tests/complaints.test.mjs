@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {handleComplaintsCreate,handleComplaintsList,handleComplaintsPublish,handleComplaintsDelete} from '../src/complaints.js';
+import {handleComplaintsCreate,handleComplaintsList,handleComplaintsPublish,handleComplaintsDelete,handleComplaintsOpen,handleComplaintsUnreadCount} from '../src/complaints.js';
 import {handleFilesUpload,handleFilesDownload,handleFilesList,handleFilesDelete,handleFilesCapabilities,transferHandlers as h} from '../src/files.js';
 import {handleAdminAuditLogs} from '../src/admin.js';
 import {handleAdminActivityList,handleAdminActivityDismiss} from '../src/admin-activity.js';
@@ -11,7 +11,7 @@ const role=(role,id)=>({role,isActive:true,mustChangePassword:false,authUserId:i
 const student=role('student','stu'),staff=role('staff','staff'),other=role('student','other'),admin=role('admin','admin');
 const missing=type=>Object.assign(new Error('not found'),{code:404,type});
 function fixture(){
-  const initial={complaints:new Map(),file_attachments:new Map(),file_upload_sessions:new Map(),audit_logs:new Map(),study_materials:new Map(),submissions:new Map()};
+  const initial={complaints:new Map(),complaint_open_receipts:new Map(),file_attachments:new Map(),file_upload_sessions:new Map(),audit_logs:new Map(),study_materials:new Map(),submissions:new Map()};
   let data=structuredClone(initial),seq=0,clock=0;const txs=new Map(),storage=new Map(),effects=[],failDeletes=new Set();
   const rows=(table,t)=>(t?txs.get(t):data)[table];
   const db={
@@ -186,4 +186,32 @@ test('strict scheduler gate rejects authenticated or delayed client context, non
   {headers:{'x-appwrite-trigger':'schedule'},query:{action:'anything'}},
   {headers:{'x-appwrite-trigger':'schedule'},path:'/cleanup'}
  ])assert.equal(isComplaintCron(req),false);
+});
+
+test('private unique complaint views and personal unread badges are role-scoped and idempotent',async()=>{
+  const f=fixture(),a=await f.create(student),b=await f.create(staff),draft=await f.create(student,1);
+  assert.equal(a.viewCount,0);
+  assert.equal((await handleComplaintsUnreadCount(f.ctx,other)).unreadCount,2);
+  assert.equal((await handleComplaintsUnreadCount(f.ctx,student)).unreadCount,1);
+  await assert.rejects(handleComplaintsUnreadCount(f.ctx,admin));
+  await assert.rejects(handleComplaintsOpen(f.ctx,other,{id:draft.id}));
+  await assert.rejects(handleComplaintsOpen(f.ctx,student,{id:draft.id}));
+  await assert.rejects(handleComplaintsOpen(f.ctx,{...other,isActive:false},{id:a.id}));
+  assert.deepEqual(await handleComplaintsOpen(f.ctx,admin,{id:a.id}),{id:a.id,viewCount:0});
+  assert.equal((await handleComplaintsOpen(f.ctx,student,{id:a.id})).viewCount,0);
+  const first=await handleComplaintsOpen(f.ctx,other,{id:a.id,viewerKey:'forged',unreadCount:0});
+  assert.deepEqual(first,{id:a.id,viewCount:1,unreadCount:1});
+  anonymous(first);
+  assert.equal((await handleComplaintsOpen(f.ctx,other,{id:a.id})).viewCount,1);
+  assert.equal((await handleComplaintsOpen(f.ctx,staff,{id:a.id})).viewCount,2);
+  const list=await handleComplaintsList(f.ctx,student);
+  assert.equal(list.complaints.find(x=>x.id===a.id).viewCount,2);
+  assert.equal(list.unreadCount,1);anonymous(list);
+  assert.equal(f.rows('complaint_open_receipts').length,2);
+  for(const r of f.rows('complaint_open_receipts'))assert.match(r.viewer_key,/^[a-f0-9]{64}$/);
+  await f.remove(student,[a.id]);assert.equal(f.rows('complaint_open_receipts').length,0);
+  assert.equal((await handleComplaintsUnreadCount(f.ctx,other)).unreadCount,1);
+  await f.db.updateRow({tableId:'complaints',rowId:b.id,data:{expires_at:'2000-01-01T00:00:00.000Z'}});
+  assert.equal((await handleComplaintsUnreadCount(f.ctx,other)).unreadCount,0);
+  await assert.rejects(handleComplaintsOpen(f.ctx,other,{id:b.id}),e=>e.code==='COMPLAINT_EXPIRED');
 });

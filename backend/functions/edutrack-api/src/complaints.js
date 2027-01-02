@@ -2,7 +2,7 @@ import {ID,Query} from 'node-appwrite';
 import {BUCKET_ID,DB_ID,HttpError,requireRole,requirePasswordChanged,sha256Hex,writeAuditLog} from './helpers.js';
 import {verifyMutationPassword} from './mutation-password.js';
 
-const TABLE='complaints', MAX_ATTACHMENTS=5, MAX_BYTES=50_000_000;
+const TABLE='complaints', VIEW_TABLE='complaint_open_receipts', MAX_ATTACHMENTS=5, MAX_BYTES=50_000_000;
 const ref=(tableId,rowId,transactionId)=>({databaseId:DB_ID,tableId,rowId,...(transactionId?{transactionId}:{})});
 const validId=id=>typeof id==='string'&&/^[A-Za-z0-9][A-Za-z0-9._-]{0,35}$/.test(id);
 const rowMissing=e=>Number(e?.code)===404&&e?.type==='row_not_found';
@@ -102,13 +102,73 @@ async function present(ctx,a){
     return true;
   }catch(e){if(fileMissing(e))return false;throw e;}
 }
+// Private, deterministic receipts contain no names or device metadata. Owners
+// and administrators do not contribute to a post's unique audience count.
+const viewerKey=caller=>sha256Hex(JSON.stringify(['complaint-viewer',caller.authUserId]));
+const openId=(id,key)=>'cv-'+sha256Hex(JSON.stringify([id,key])).slice(0,32);
+const isViewer=caller=>['staff','student'].includes(caller.role);
+const validOpen=r=>r&&validId(r.complaint_id)&&typeof r.viewer_key==='string'&&/^[a-f0-9]{64}$/.test(r.viewer_key)&&r.$id===openId(r.complaint_id,r.viewer_key);
+const viewUnavailable=()=>new HttpError(503,'Complaint view counts are temporarily unavailable.','COMPLAINT_VIEW_UNAVAILABLE');
+const countFor=async(db,id,t)=>{
+  const rs=await db.listRows({databaseId:DB_ID,tableId:VIEW_TABLE,queries:[Query.equal('complaint_id',id),Query.limit(1)],...(t?{transactionId:t}:{})});
+  if(!Number.isSafeInteger(rs.total)||rs.total<0||!Array.isArray(rs.rows)||rs.rows.some(r=>!validOpen(r)||r.complaint_id!==id))throw viewUnavailable();
+  return rs.total;
+};
+async function unreadCount(db,caller){
+  if(!isViewer(caller))return null;
+  const key=viewerKey(caller);
+  // Bound scans and refuse partial results. No history backfill or inferred reads.
+  const [posts,receipts]=await Promise.all([matching(db,TABLE,{status:'published'}),matching(db,VIEW_TABLE,{viewer_key:key})]);
+  if(receipts.some(r=>!validOpen(r)))throw viewUnavailable();
+  const seen=new Set(receipts.map(r=>r.complaint_id));
+  return posts.filter(r=>{validate(r);return !expired(r)&&r.owner_id!==caller.authUserId&&!seen.has(r.$id);}).length;
+}
+export async function handleComplaintsUnreadCount(ctx,caller){
+  active(caller,['staff','student']);
+  try{return {unreadCount:await unreadCount(ctx.tablesDB,caller)};}catch{throw viewUnavailable();}
+}
+export async function handleComplaintsOpen(ctx,caller,body={}){
+  active(caller);
+  if(!validId(body.id))throw new HttpError(400,'Complaint ID required.');
+  const db=ctx.tablesDB;
+  const current=await db.getRow(ref(TABLE,body.id));
+  authorizeComplaint(caller,current);
+  if(current.status!=='published')throw forbidden();
+  if(isViewer(caller)&&current.owner_id!==caller.authUserId){
+    const key=viewerKey(caller),id=openId(current.$id,key);
+    for(let attempt=0;attempt<3;attempt++){
+      try{
+        await transaction(db,async t=>{
+          const r=await db.getRow(ref(TABLE,current.$id,t));
+          authorizeComplaint(caller,r);
+          if(r.status!=='published'||r.owner_id===caller.authUserId)throw forbidden();
+          const existing=await optional(db,VIEW_TABLE,id,t);
+          if(existing){if(!validOpen(existing)||existing.complaint_id!==r.$id||existing.viewer_key!==key)throw conflict('Complaint view receipt requires review.');return;}
+          await db.createRow({...ref(VIEW_TABLE,id,t),permissions:[],data:{complaint_id:r.$id,viewer_key:key}});
+          // Serialize against deletion, which first moves the same row to deleting.
+          await db.updateRow({...ref(TABLE,r.$id,t),data:{status:'published'}});
+        });break;
+      }catch(e){if(Number(e?.code)===409&&attempt<2)continue;throw e;}
+    }
+  }
+  const latest=await db.getRow(ref(TABLE,current.$id));
+  authorizeComplaint(caller,latest);
+  if(latest.status!=='published')throw forbidden();
+  return {id:latest.$id,viewCount:await countFor(db,latest.$id),...(isViewer(caller)?{unreadCount:await unreadCount(db,caller)}:{})};
+}
+async function removeOpenReceipts(db,id){
+  // Once deleting, no new receipt can be created. Validate exact linkage.
+  const rows=await matching(db,VIEW_TABLE,{complaint_id:id});
+  for(const r of rows){if(!validOpen(r))throw conflict('Complaint view receipt requires review.');}
+  for(const r of rows){try{await db.deleteRow(ref(VIEW_TABLE,r.$id));}catch(e){if(!rowMissing(e))throw e;}}
+}
 async function view(db,caller,r,t){
   validate(r);
   // Never return Auth identifiers, profile references or original local filenames.
   const owner=r.owner_id===caller.authUserId&&r.owner_role===caller.role;
   const rows=await attachmentRows(db,r,t);
   return {id:r.$id,body:r.body,authorRole:r.owner_role,createdAt:r.published_at||r.$createdAt,status:r.status,expectedAttachments:r.expected_attachments,expiresAt:r.expires_at??null,
-    isMine:owner,canDelete:owner||(caller.role==='admin'&&!!r.published_at),attachments:rows.sort((a,b)=>complaintPosition(a.file_name)-complaintPosition(b.file_name)).map(a=>complaintAttachmentPublic(a))};
+    viewCount:r.status==='published'?await countFor(db,r.$id,t).catch(()=>null):null,isMine:owner,canDelete:owner||(caller.role==='admin'&&!!r.published_at),attachments:rows.sort((a,b)=>complaintPosition(a.file_name)-complaintPosition(b.file_name)).map(a=>complaintAttachmentPublic(a))};
 }
 export async function handleComplaintsList(ctx,caller,body={}){
   active(caller);
@@ -136,6 +196,7 @@ export async function handleComplaintsList(ctx,caller,body={}){
   }
   const complaints=await Promise.all(items.map(r=>view(db,caller,r)));
   const result={complaints,nextCursor,drafts:[]};
+  if(isViewer(caller)&&!body.cursor)result.unreadCount=await unreadCount(db,caller).catch(()=>null);
   if(!body.cursor&&['staff','student'].includes(caller.role)){
     const privateRows=await db.listRows({databaseId:DB_ID,tableId:TABLE,queries:[Query.equal('owner_id',caller.authUserId),Query.equal('status',['draft','deleting']),Query.limit(50)]});
     result.drafts=await Promise.all(privateRows.rows.filter(r=>r.owner_id===caller.authUserId&&r.owner_role===caller.role&&['draft','deleting'].includes(r.status)&&!expired(r)).map(r=>view(db,caller,r)));
@@ -222,6 +283,7 @@ async function deleteComplaintRecords(ctx,caller,ids,cleanupOwner=null){
         if(r.status!=='deleting')await db.updateRow({...ref(TABLE,r.$id,t),data:{status:'deleting'}});
       });
       if(cleanupOwner?.beforeDelete)await cleanupOwner.beforeDelete(ctx,p.r);
+      if(p.r.published_at)await removeOpenReceipts(db,p.r.$id);
       const current=await plan(ctx,caller,p.r.$id,cleanupOwner);
       if(current.r.status!=='deleting')throw conflict('Complaint deletion state changed.');
       for(const f of current.files){if(f.present)try{await ctx.storage.deleteFile({bucketId:BUCKET_ID,fileId:f.a.file_id});}catch(e){if(!fileMissing(e))throw e;}}

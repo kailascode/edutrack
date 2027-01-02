@@ -1,0 +1,23 @@
+{
+  "reviewOnly": true,
+  "databaseId": "edutrack_db",
+  "table": {
+    "id": "complaint_open_receipts",
+    "name": "Private Complaint Open Receipts",
+    "rowSecurity": true,
+    "permissions": [],
+    "columns": [
+      {"key":"complaint_id","type":"varchar","size":36,"required":true},
+      {"key":"viewer_key","type":"varchar","size":64,"required":true}
+    ],
+    "indexes": [
+      {"key":"complaint_viewer","type":"unique","columns":["complaint_id","viewer_key"],"orders":["ASC","ASC"]},
+      {"key":"complaint_id","type":"key","columns":["complaint_id"],"orders":["ASC"]},
+      {"key":"viewer_key","type":"key","columns":["viewer_key"],"orders":["ASC"]}
+    ]
+  },
+  "authorization": "Server only. Active staff/student accounts may mark another user's published, unexpired complaint opened. No identity list, names, raw Auth IDs, device data or IP exposed. Only aggregate unique viewer total and own unread total are returned. No admin receipts, owner self-count or inferred historical views.",
+  "migration": ["Obtain production schema and deployment approval; verify exact private table, columns and indexes before activation.","Deploy API and hourly complaint expiry scheduler from the same tested source, coordinate website and private Android updates.","No historical backfill, no other schema changes."],
+  "retention": "Delete exact linked receipts on complaint deletion or expiration. Existing complaints start with no recorded open. Receipt keys are private pseudonyms, not a public identity.",
+  "rollback": "Restore earlier API and expiry deployment if necessary; retain private table for reviewed cleanup."
+}

@@ -3,7 +3,7 @@ import {phonePushEventId,runPhonePushJob} from './phone-push-outbox.js';
 import { handlePhonePushRegister, handlePhonePushUnregister } from './phone-push-registry.js';
 import { handleStudentHiddenContentList, handleStudentContentVisibility } from './student-content-visibility.js';
 import { HttpError, authenticateCaller, createServerClients, parseBody } from './helpers.js';
-import { handleComplaintsList, handleComplaintsCreate, handleComplaintsPublish, handleComplaintsDelete } from './complaints.js';
+import { handleComplaintsList, handleComplaintsCreate, handleComplaintsPublish, handleComplaintsDelete, handleComplaintsOpen, handleComplaintsUnreadCount } from './complaints.js';
 import { handleStaffClassCatalog,handleStaffClassSelect,handleStaffClassRemove,handleStaffSubjectCatalog,handleStaffSubjectSelect,handleStaffSubjectCreate } from './staff-class-selection.js';
 import { handleStaffAttendanceExport } from './attendance-report.js';
 import { handleStudentAiChat } from './student-ai.js';
@@ -159,6 +159,8 @@ const AUTH_ROUTES = {
   'student.notices.list': handleStudentNotices,
 
   'complaints.list': handleComplaintsList,
+  'complaints.open': handleComplaintsOpen,
+  'complaints.unread.count': handleComplaintsUnreadCount,
   'complaints.create': handleComplaintsCreate,
   'complaints.publish': handleComplaintsPublish,
   'complaints.delete': handleComplaintsDelete,
