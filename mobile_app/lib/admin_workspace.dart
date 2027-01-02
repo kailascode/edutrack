@@ -1190,7 +1190,6 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
       _adminHomeCard(title: 'Departments', description: 'Manage departments, students, staff and HODs', icon: Icons.apartment, onTap: () => _go('Departments')),
       _adminHomeCard(title: 'Upload Student Data', description: 'Import student records from an Excel sheet', icon: Icons.table_view, onTap: _importStudents),
       _adminHomeCard(title: 'Notices', description: 'Publish and manage college notices', icon: Icons.campaign, onTap: () => _go('Notices')),
-      _adminHomeCard(title: 'Notifications', description: 'View recent activities', icon: Icons.notifications_outlined, onTap: () => _go('Notifications')),
       _adminHomeCard(title:'Complaint Box',description:'View and moderate campus complaints',icon:Icons.feedback_outlined,onTap:()=>Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>const ComplaintBoxScreen(role:'admin')))),
     ]),
   ]);

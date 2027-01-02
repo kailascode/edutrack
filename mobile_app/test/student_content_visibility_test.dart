@@ -30,4 +30,32 @@ void main(){
    expect(find.text('Homework fixture'),findsOneWidget);expect(calls,[true,false]);expect(tester.takeException(),isNull);
    await tester.pumpWidget(const SizedBox.shrink());
  });
-}
+ testWidgets('student material actions remain below a long title and filename at phone widths',(tester)async{
+   tester.view.physicalSize=const Size(320,900);tester.view.devicePixelRatio=1;
+   addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);
+   final fileName='very-long-study-material-filename-for-a-narrow-phone.pdf';
+   final material={r'$id':'m1','title':'Long study material title for a narrow phone','subject_id':'s1','subjectName':'Physics','attachments':[{r'$id':'a1','file_name':fileName}]};
+   EduTrackApi.debugRequestOverride=(action,payload)async{
+     switch(action){
+       case 'student.dashboard':return {'summary':{}};
+       case 'student.attendance.get':return {'records':[],'subjectStats':[]};
+       case 'student.assignments.list':return {'pending':[],'submitted':[],'graded':[]};
+       case 'student.notices.list':return {'notices':[]};
+       case 'student.materials.list':return {'materials':[material],'subjects':[{r'$id':'s1','subject_name':'Physics'}]};
+       case 'notifications.list':return {'notifications':[]};
+       case 'student.content.hidden.list':return {'hidden':[]};
+       default:throw StateError('Unexpected '+action);
+     }
+   };
+   await tester.pumpWidget(const MaterialApp(home:DashboardScreen(role:'Student')));
+   await tester.pumpAndSettle();
+   await tester.tap(find.descendant(of:find.byType(NavigationBar),matching:find.text('Materials')));await tester.pumpAndSettle();
+   await tester.ensureVisible(find.text('Physics'));
+   await tester.tap(find.text('Physics'));await tester.pumpAndSettle();
+   expect(find.text(fileName),findsOneWidget);
+   expect(find.text('View'),findsOneWidget);expect(find.text('Download'),findsOneWidget);
+   expect(tester.getRect(find.text(fileName)).bottom,lessThanOrEqualTo(tester.getRect(find.text('View')).top));
+   expect(tester.getRect(find.text(fileName)).bottom,lessThanOrEqualTo(tester.getRect(find.text('Download')).top));
+   expect(tester.takeException(),isNull);
+   await tester.pumpWidget(const SizedBox.shrink());
+ });}

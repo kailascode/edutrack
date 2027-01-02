@@ -33,9 +33,9 @@ void main(){
     await tester.pumpWidget(MaterialApp(home:StaffWorkspaceScreen(staffId:'fixture',initialPassword:'fixture',onPasswordChanged:(_){},onLogout:(){})));
     await tester.pumpAndSettle();
     final grid=find.byType(GridView);
-    final names=['My Class','Assignment','Materials','Notice','Attendance','Notifications','Settings','Complaint Box'];
+    final names=['My Class','Assignment','Notice','Attendance','Complaint Box'];
     for(final name in names)expect(find.descendant(of:grid,matching:find.text(name)),findsOneWidget);
-    await tap(find.descendant(of:grid,matching:find.text('Materials')));
+    await tap(find.descendant(of:find.byType(NavigationBar),matching:find.text('Study Materials')));
     expect(find.text('Upload Study Material'),findsOneWidget);
     await tap(find.byTooltip('Edit Material Name').first);
     await tester.enterText(find.descendant(of:find.byType(AlertDialog),matching:find.byType(TextField)),'Renamed lecture');

@@ -55,69 +55,44 @@ void main(){
     expect(tester.takeException(),isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
-  testWidgets('Staff can add another department class, then remove only own link',(tester)async{
+  testWidgets('Staff My Class is view-only and bottom tabs replace duplicate tiles',(tester)async{
     screen(tester);
-    bool selected=false;
-    final row={'id':'foreign','className':'Civil 2024','classCode':'CIV24','departmentName':'Civil','departmentCode':'CE','academicYear':'2024-2028','batchId':'batch-ce-2024','semester':5,'students':[],'subjects':[]};
-    var catalogCalls=0;
+    final calls=<String>[];
+    final row={'id':'cls','className':'CSE A','classCode':'CSEA','departmentName':'CSE','academicYear':'2024-2028',
+      'students':[{'id':'s1','fullName':'Fixture Student','rollNumber':'S01','accountStatus':'active','admissionBatch':2024,'email':'fixture@example.invalid','phone':'000','parentPhone':'000'}],
+      'subjects':[{'id':'sub','name':'Physics'}]};
     EduTrackApi.debugRequestOverride=(action,payload)async{
+      calls.add(action);
       switch(action){
-        case 'staff.classes.list':return {'classes':selected?[row]:[]};
+        case 'staff.classes.list':return {'classes':[row]};
         case 'staff.assignments.list':return {'assignments':[]};
         case 'staff.notices.list':return {'notices':[]};
         case 'staff.materials.list':return {'materials':[]};
         case 'notifications.list':return {'notifications':[]};
-        case 'staff.classes.catalog':
-          catalogCalls++;
-          return {'classes':[
-            {...row,'selected':selected},
-            {'id':'cse-class','className':'CSE A','classCode':'CSE-A','departmentName':'Computer Science','departmentCode':'CSE','academicYear':'2024-2028','batchId':'batch-cse','selected':false},
-            {'id':'other-batch','className':'Civil 2023','classCode':'CE23','departmentName':'Civil','departmentCode':'CE','academicYear':'2023-2027','batchId':'batch-ce-2023','selected':false},
-            if(catalogCalls>1){'id':'new-class','className':'New Civil Class','classCode':'CE24B','departmentName':'Civil','departmentCode':'CE','academicYear':'2024-2028','batchId':'batch-ce-2024','selected':false},
-          ]};
-        case 'staff.classes.select':expect(payload,{'classId':'foreign'});selected=true;return {};
-        case 'staff.classes.remove':expect(payload,{'classId':'foreign'});selected=false;return {};
         default:throw StateError('Unexpected mock $action');
       }
     };
     await tester.pumpWidget(MaterialApp(home:StaffWorkspaceScreen(staffId:'mock',initialPassword:'mock',onPasswordChanged:(_){},onLogout:(){})));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('My Class'));await tester.pumpAndSettle();
-    await tester.tap(find.text('Add Class'));await tester.pumpAndSettle();
-    expect(find.text('Civil 2024'),findsNothing);
-    Future<void> selectDropdown(String key,String label)async{
-      await tester.tap(find.byKey(Key(key)));await tester.pumpAndSettle();
-      await tester.tap(find.text(label).last);await tester.pumpAndSettle();
+    for(final label in ['Materials','Study Materials','Notifications','Settings']){
+      expect(find.descendant(of:find.byType(GridView),matching:find.text(label)),findsNothing);
     }
-    await selectDropdown('staff-catalog-department','Civil (CE)');
-    await selectDropdown('staff-catalog-batch','2023-2027');
-    expect(find.text('Civil 2023'),findsOneWidget);
-    expect(find.text('Civil 2024'),findsNothing);
-    await selectDropdown('staff-catalog-department','Computer Science (CSE)');
-    expect(find.text('Civil 2023'),findsNothing);
-    expect(find.text('CSE A'),findsNothing);
-    await selectDropdown('staff-catalog-batch','2024-2028');
-    expect(find.text('CSE A'),findsOneWidget);
-    await selectDropdown('staff-catalog-department','Civil (CE)');
-    await selectDropdown('staff-catalog-batch','2024-2028');
-    expect(find.text('CSE A'),findsNothing);
-    expect(find.text('Civil 2023'),findsNothing);
-    expect(find.text('New Civil Class'),findsNothing);
-    await tester.tap(find.text('Refresh Classes'));await tester.pumpAndSettle();
-    expect(find.text('New Civil Class'),findsOneWidget);
-    await tester.tap(find.text('Civil 2024'));await tester.pumpAndSettle();
-    expect(selected,isTrue);
-    expect(find.text('Class Civil 2024'),findsOneWidget);
-    await tester.tap(find.text('Add Class'));await tester.pumpAndSettle();
-    await selectDropdown('staff-catalog-department','Civil (CE) (1 added)');
-    await selectDropdown('staff-catalog-batch','2024-2028 (1 added)');
-    expect(find.textContaining('Added to My Classes'),findsOneWidget);
-    await tester.tap(find.text('Cancel'));await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Class options'));await tester.pumpAndSettle();
-    await tester.tap(find.text('Remove class'));await tester.pumpAndSettle();
-    await tester.tap(find.text('Remove'));await tester.pumpAndSettle();
-    expect(selected,isFalse);
-    expect(find.text('Class Civil 2024'),findsNothing);
+    for(final label in ['Study Materials','Notifications','Settings']){
+      expect(find.descendant(of:find.byType(NavigationBar),matching:find.text(label)),findsOneWidget);
+    }
+    await tester.tap(find.text('My Class'));await tester.pumpAndSettle();
+    expect(find.text('Add Class'),findsNothing);
+    expect(find.byTooltip('Class options'),findsNothing);
+    await tester.tap(find.text('Class CSE A'));await tester.pumpAndSettle();
+    expect(find.text('Export Attendance'),findsOneWidget);
+    expect(find.text('Physics'),findsOneWidget);
+    expect(find.text('Add'),findsNothing);
+    await tester.ensureVisible(find.text('Fixture Student'));
+    await tester.tap(find.text('Fixture Student'));await tester.pumpAndSettle();
+    expect(find.text('fixture@example.invalid'),findsOneWidget);
+    expect(find.text('Edit'),findsNothing);
+    expect(find.text('Remove'),findsNothing);
+    expect(calls.any((a)=>a=='staff.classes.select'||a=='staff.classes.remove'),isFalse);
     expect(tester.takeException(),isNull);
   });
   testWidgets('Staff creates a shared subject and uses returned ID for attendance',(tester)async{

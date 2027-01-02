@@ -37,7 +37,8 @@ void main(){
       }
     };
     await boot(tester);
-    final tile=find.descendant(of:find.byType(GridView),matching:find.text('Notifications'));
+    expect(find.descendant(of:find.byType(GridView),matching:find.text('Notifications')),findsNothing);
+    final tile=find.descendant(of:find.byType(NavigationBar),matching:find.text('Notifications'));
     await tester.ensureVisible(tile);await tester.tap(tile);await tester.pumpAndSettle();
     expect(find.text('Recent Activities'),findsOneWidget);
     await tester.tap(find.text('login_success'));await tester.pumpAndSettle();

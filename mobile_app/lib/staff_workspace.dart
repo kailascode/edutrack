@@ -298,15 +298,11 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
           children: [
             _homeTile(
               'My Class',
-              'Manage assigned students',
+              'View assigned students',
               Icons.school_outlined,
               const Color(0xFFE9EEFF),
               () => _openPage(
-                _MyClassesPage(
-                  classes: _classes,
-                  confirmPassword: _confirmPassword,
-                  refresh: _loadStaffData,
-                ),
+                _MyClassesPage(classes: _classes),
               ),
             ),
             _homeTile(
@@ -325,13 +321,6 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
                   onAddNotification: _addNotification,
                 ),
               ),
-            ),
-            _homeTile(
-              'Materials',
-              'Upload and manage files',
-              Icons.menu_book_outlined,
-              const Color(0xFFE9EEFF),
-              () {setState(() => _navigationIndex = 2); _loadStaffData();},
             ),
             _homeTile(
               'Notice',
@@ -364,20 +353,6 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
                   onChanged: () => setState(() {}),
                 ),
               ),
-            ),
-            _homeTile(
-              'Notifications',
-              'View recent notifications',
-              Icons.notifications_outlined,
-              const Color(0xFFFFF0E4),
-              () {setState(() => _navigationIndex = 1); _loadStaffData();},
-            ),
-            _homeTile(
-              'Settings',
-              'Manage your account',
-              Icons.settings_outlined,
-              const Color(0xFFE5F7EF),
-              () {setState(() => _navigationIndex = 3); _loadStaffData();},
             ),
             _homeTile('Complaint Box','View and post campus complaints',Icons.feedback_outlined,const Color(0xFFF2EAFE),()=>Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>const ComplaintBoxScreen(role:'staff')))),
           ],
@@ -508,183 +483,33 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
 // MY CLASSES AND STUDENT MANAGEMENT
 // -----------------------------------------------------------------------------
 
-class _MyClassesPage extends StatefulWidget {
+class _MyClassesPage extends StatelessWidget {
   final List<_StaffClass> classes;
-  final Future<bool> Function() confirmPassword;
-  final Future<void> Function() refresh;
-  const _MyClassesPage({required this.classes,required this.confirmPassword,required this.refresh});
+  const _MyClassesPage({required this.classes});
+
   @override
-  State<_MyClassesPage> createState()=>_MyClassesPageState();
-}
-class _MyClassesPageState extends State<_MyClassesPage>{
-  bool _busy=false;
-  Future<void> _addClass() async {
-    if(_busy)return;
-    setState(()=>_busy=true);
-    try {
-      final chosen=await _classToAdd(context,allowRemove:true);
-      if(chosen==null || !mounted)return;
-      if(chosen.remove) {
-        final approved=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
-          title:const Text('Remove Class?'),content:Text('Remove ${chosen.name} from My Class only? Shared records will remain.'),
-          actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),
-            FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Remove'))],
-        ));
-        if(approved!=true || !mounted)return;
-      }
-      await EduTrackApi.instance.request(chosen.remove?'staff.classes.remove':'staff.classes.select',payload:{'classId':chosen.id});
-      await widget.refresh();
-      if(mounted)_showMessage(context,chosen.remove?'Class removed from My Class.':'Class added.');
-    }catch(e){if(mounted)_showMessage(context,'Could not update class selection: $e');}
-    finally{if(mounted)setState(()=>_busy=false);}
-  }
-  Future<void> _removeClass(_StaffClass cls) async {
-    if(_busy)return;
-    final approved=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
-      title:const Text('Remove Class?'),content:Text('Remove '+cls.name+' from My Class only? Shared records will remain.'),
-      actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),
-        FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Remove'))],
-    ));
-    if(approved!=true || !mounted)return;
-    setState(()=>_busy=true);
-    try{
-      await EduTrackApi.instance.request('staff.classes.remove',payload:{'classId':cls.id});
-      await widget.refresh();
-      if(mounted)_showMessage(context,'Class removed from My Class.');
-    }catch(e){if(mounted)_showMessage(context,'Could not remove class: $e');}
-    finally{if(mounted)setState(()=>_busy=false);}
-  }
-  @override
-  Widget build(BuildContext context){
+  Widget build(BuildContext context) {
     return _pageScaffold(title:'My Class',child:ListView(padding:const EdgeInsets.all(18),children:[
-      Row(children:[const Expanded(child:Text('Classes assigned to you',style:TextStyle(color:staffMuted))),
-        FilledButton.icon(onPressed:_busy?null:_addClass,icon:const Icon(Icons.add),label:const Text('Add Class'))]),
+      const Text('Classes assigned to you',style:TextStyle(color:staffMuted)),
       const SizedBox(height:15),
-      if(widget.classes.isEmpty)const _EmptyState(icon:Icons.school_outlined,title:'No classes',message:'Choose an admin-created class using Add Class.'),
-      ...widget.classes.map((item)=>Card(elevation:0,color:Colors.white,margin:const EdgeInsets.only(bottom:12),
+      if(classes.isEmpty)const _EmptyState(icon:Icons.school_outlined,title:'No classes',message:'Ask Admin to assign your class.'),
+      ...classes.map((item)=>Card(elevation:0,color:Colors.white,margin:const EdgeInsets.only(bottom:12),
         child:ListTile(contentPadding:const EdgeInsets.all(15),
           leading:CircleAvatar(backgroundColor:const Color(0xFFE9EEFF),child:FittedBox(child:Text(item.name,style:const TextStyle(color:staffBlue,fontWeight:FontWeight.bold)))),
           title:Text('Class '+item.name,style:const TextStyle(fontWeight:FontWeight.bold)),
-          subtitle:Text(item.department+'\n'+item.batch+' • '+item.students.length.toString()+' students'),isThreeLine:true,
-          trailing:Row(mainAxisSize:MainAxisSize.min,children:[
-            PopupMenuButton<String>(
-              tooltip:'Class options',enabled:!_busy,icon:const Icon(Icons.more_vert,color:staffMuted),
-              onSelected:(_)=>_removeClass(item),
-              itemBuilder:(_)=>const [PopupMenuItem(value:'remove',child:Text('Remove class'))],
-            ),
-            const Icon(Icons.arrow_forward_ios,size:16)]),
-          onTap:()=>Navigator.push(context,MaterialPageRoute(builder:(_)=>_ClassDetailsPage(staffClass:item,confirmPassword:widget.confirmPassword)))))),
+          subtitle:Text('${item.department}\n${item.batch} • ${item.students.length} students'),isThreeLine:true,
+          trailing:const Icon(Icons.arrow_forward_ios,size:16),
+          onTap:()=>Navigator.push(context,MaterialPageRoute(builder:(_)=>_ClassDetailsPage(staffClass:item)))))),
     ]));
   }
 }
 
-class _ClassDetailsPage extends StatefulWidget {
+class _ClassDetailsPage extends StatelessWidget {
   final _StaffClass staffClass;
-  final Future<bool> Function() confirmPassword;
-
-  const _ClassDetailsPage({
-    required this.staffClass,
-    required this.confirmPassword,
-  });
-
-  @override
-  State<_ClassDetailsPage> createState() => _ClassDetailsPageState();
-}
-
-class _ClassDetailsPageState extends State<_ClassDetailsPage> {
-  Future<void> _editStudent(_Student? student) async {
-    final name = TextEditingController(text: student?.name ?? '');
-    final roll = TextEditingController(text: student?.rollNumber ?? '');
-    final email = TextEditingController(text: student?.email ?? '');
-    final phone = TextEditingController(text: student?.phone ?? '');
-    final parentPhone = TextEditingController(text: student?.parentPhone ?? '');
-
-    final result = await showDialog<_Student>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(student == null ? 'Add Student' : 'Edit Student'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _editField(name, 'Student name'),
-              _editField(roll, 'Student ID / Roll number'),
-              _editField(email, 'Email'),
-              _editField(phone, 'Phone number'),
-              _editField(parentPhone, 'Parent phone number'),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () {
-              if (name.text.trim().isEmpty || roll.text.trim().isEmpty) {
-                _showMessage(context, 'Name and Student ID are required.');
-                return;
-              }
-              Navigator.pop(
-                dialogContext,
-                _Student(
-                  name.text.trim(),
-                  roll.text.trim(),
-                  email.text.trim(),
-                  phone.text.trim(),
-                  parentPhone.text.trim(),
-                ),
-              );
-            },
-            child: const Text('Save'),
-          ),
-        ],
-      ),
-    );
-
-    await Future<void>.delayed(const Duration(milliseconds: 300));
-
-    name.dispose();
-    roll.dispose();
-    email.dispose();
-    phone.dispose();
-    parentPhone.dispose();
-
-    if (result == null || !mounted) return;
-
-    _showMessage(context, 'Only Admin can add or edit student records. No changes were saved.');
-  }
-
-  Future<void> _deleteStudent(_Student student) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Remove Student?'),
-        content: Text('Remove ${student.name} from this class?'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.red),
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('Continue'),
-          ),
-        ],
-      ),
-    );
-
-    if (confirmed != true || !mounted) return;
-    if (!await widget.confirmPassword() || !mounted) return;
-
-    _showMessage(context, 'Only Admin can remove student records. No changes were saved.');
-  }
-
+  const _ClassDetailsPage({required this.staffClass});
   @override
   Widget build(BuildContext context) {
-    final staffClass = widget.staffClass;
+    final staffClass = this.staffClass;
 
     return _pageScaffold(
       title: 'Class ${staffClass.name}',
@@ -766,12 +591,6 @@ class _ClassDetailsPageState extends State<_ClassDetailsPage> {
                   ),
                 ),
               ),
-              FilledButton.icon(
-                onPressed: () => _editStudent(null),
-                icon: const Icon(Icons.add, size: 18),
-                label: const Text('Add'),
-                style: FilledButton.styleFrom(backgroundColor: staffBlue),
-              ),
             ],
           ),
           const SizedBox(height: 10),
@@ -779,7 +598,7 @@ class _ClassDetailsPageState extends State<_ClassDetailsPage> {
             const _EmptyState(
               icon: Icons.people_outline,
               title: 'No students',
-              message: 'Add students to this class.',
+              message: 'Students assigned by Admin will appear here.',
             ),
           ...staffClass.students.map(
             (student) => Card(
@@ -817,28 +636,6 @@ class _ClassDetailsPageState extends State<_ClassDetailsPage> {
                     Icons.family_restroom,
                     'Parent phone',
                     student.parentPhone,
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: [
-                      TextButton.icon(
-                        onPressed: () => _editStudent(student),
-                        icon: const Icon(Icons.edit_outlined),
-                        label: const Text('Edit'),
-                      ),
-                      TextButton.icon(
-                        onPressed: () => _deleteStudent(student),
-                        icon: const Icon(
-                          Icons.delete_outline,
-                          color: Colors.red,
-                        ),
-                        label: const Text(
-                          'Remove',
-                          style: TextStyle(color: Colors.red),
-                        ),
-                      ),
-                    ],
                   ),
                 ],
               ),

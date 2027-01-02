@@ -949,6 +949,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           mainAxisSpacing: 12,
           crossAxisSpacing: 12,
           childAspectRatio: 1.32,
+          mainAxisExtent: MediaQuery.sizeOf(context).width < 370 ? 146 : null,
           children: [
             quickAction(
               'Attendance',
@@ -1728,15 +1729,25 @@ class _DashboardScreenState extends State<DashboardScreen> {
               onTap: () {
                 final materials=materialItems.where((m)=>_value(m,'subjectName')==subject).toList();
                 showDialog<void>(context:context,builder:(ctx)=>AlertDialog(title:Text(subject),content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
-                  for(final item in materials) ListTile(
-                    leading:const Icon(Icons.description,color:primaryColor),
-                    title:Text(_value(item,'title')),
-                    onTap:_rows(item['attachments']).isEmpty?null:()=>previewStudyMaterial(ctx,item['attachments']),
-                    subtitle:Wrap(spacing:4,runSpacing:0,children:[
-                      TextButton.icon(onPressed:_rows(item['attachments']).isEmpty?null:()=>previewStudyMaterial(ctx,item['attachments']),icon:const Icon(Icons.visibility_outlined,size:18),label:const Text('View')),
-                      TextButton.icon(onPressed:_rows(item['attachments']).isEmpty?null:()=>_downloadFiles(item['attachments']),icon:const Icon(Icons.download,size:18),label:const Text('Download')),
+                  for(final item in materials) Padding(
+                    padding:const EdgeInsets.symmetric(vertical:8),
+                    child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+                      Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
+                        const Padding(padding:EdgeInsets.only(top:12),child:Icon(Icons.description,color:primaryColor)),
+                        const SizedBox(width:8),
+                        Expanded(child:Padding(padding:const EdgeInsets.symmetric(vertical:12),child:Text(_value(item,'title'),style:const TextStyle(fontWeight:FontWeight.w600)))),
+                        IconButton(tooltip:'Remove from My List',icon:const Icon(Icons.delete_outline,color:Colors.redAccent),onPressed:!_visibilityReady||_changingVisibility?null:(){Navigator.pop(ctx);_changePersonalItems('study_material',[_value(item,r'$id')]);}),
+                      ]),
+                      for(final file in _rows(item['attachments'])) Padding(
+                        padding:const EdgeInsets.only(bottom:4),
+                        child:Text(_value(file,'fileName').isNotEmpty?_value(file,'fileName'):_value(file,'file_name'),softWrap:true,style:const TextStyle(color:Colors.blueGrey)),
+                      ),
+                      Wrap(spacing:4,runSpacing:4,children:[
+                        TextButton.icon(onPressed:_rows(item['attachments']).isEmpty?null:()=>previewStudyMaterial(ctx,item['attachments']),icon:const Icon(Icons.visibility_outlined,size:18),label:const Text('View')),
+                        TextButton.icon(onPressed:_rows(item['attachments']).isEmpty?null:()=>_downloadFiles(item['attachments']),icon:const Icon(Icons.download,size:18),label:const Text('Download')),
+                      ]),
+                      const Divider(),
                     ]),
-                    trailing:IconButton(tooltip:'Remove from My List',icon:const Icon(Icons.delete_outline,color:Colors.redAccent),onPressed:!_visibilityReady||_changingVisibility?null:(){Navigator.pop(ctx);_changePersonalItems('study_material',[_value(item,r'$id')]);}),
                   ),
                 ])),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Close'))]));
               },
