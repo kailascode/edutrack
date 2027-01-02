@@ -2,7 +2,7 @@ import { handleStaffMaterialViewers } from './material-viewers.js';
 import {phonePushEventId,runPhonePushJob} from './phone-push-outbox.js';
 import { handlePhonePushRegister, handlePhonePushUnregister } from './phone-push-registry.js';
 import { handleStudentHiddenContentList, handleStudentContentVisibility } from './student-content-visibility.js';
-import { HttpError, authenticateCaller, createServerClients, parseBody } from './helpers.js';
+import { HttpError, authenticateCaller, createServerClients, parseBody, lookupProfileByLoginId } from './helpers.js';
 import { handleComplaintsList, handleComplaintsCreate, handleComplaintsPublish, handleComplaintsDelete, handleComplaintsOpen, handleComplaintsUnreadCount } from './complaints.js';
 import { handleStaffClassCatalog,handleStaffClassSelect,handleStaffClassRemove,handleStaffSubjectCatalog,handleStaffSubjectSelect,handleStaffSubjectCreate } from './staff-class-selection.js';
 import { handleStaffAttendanceExport } from './attendance-report.js';
@@ -77,6 +77,9 @@ import {
 } from './student.js';
 import { handleFilesCapabilities, handleFilesDelete, handleFilesDownload, handleFilesList, handleFilesRegister, handleFilesUpload, transferHandlers } from './files.js';
 
+import { handleDepartmentSagaPreview, handleDepartmentSagaStart, handleDepartmentSagaContinue, handleDepartmentSagaStatus, handleDepartmentSagaTakeover } from './department-deletion-saga.js';
+import { enabled as departmentSagaEnabled, withNormalRequest, readGuard, GATE_ID } from './department-deletion-guard.js';
+
 const AUTH_ROUTES = {
   'phonePush.register':handlePhonePushRegister,
   'phonePush.unregister':handlePhonePushUnregister,
@@ -88,6 +91,11 @@ const AUTH_ROUTES = {
   'admin.departments.list': handleAdminDepartmentsList,
   'admin.departments.save': handleAdminDepartmentSave,
   'admin.departments.remove': handleAdminDepartmentRemove,
+  'admin.departments.deletePreview': handleDepartmentSagaPreview,
+  'admin.departments.deleteConfirmed': handleDepartmentSagaStart,
+  'admin.departments.deleteContinue': handleDepartmentSagaContinue,
+  'admin.departments.deleteStatus': handleDepartmentSagaStatus,
+  'admin.departments.deleteTakeover': handleDepartmentSagaTakeover,
   'admin.departments.assignHod': handleAdminAssignHod,
   'admin.academic.capabilities': handleAdminAcademicCapabilities,
   'admin.classes.list': handleAdminClassesList,
@@ -191,7 +199,8 @@ export default async ({ req, res, error }) => {
     if(trigger.includes('event')){
       const id=phonePushEventId(req);
       if(!id)return res.json({ok:false,error:'Unauthorized event execution.'},403);
-      return res.json({ok:true,data:await runPhonePushJob(createServerClients(req),id)});
+      const ctx=createServerClients(req);
+      return res.json({ok:true,data:await withNormalRequest(ctx,()=>runPhonePushJob(ctx,id))});
     }
     const body = parseBody(req);
     const action = String(body.action || req.query?.action || '').trim();
@@ -203,7 +212,12 @@ export default async ({ req, res, error }) => {
     const ctx = createServerClients(req);
 
     if (action === 'auth.login') {
-      const data = await handleAuthLogin(ctx, body);
+      // During maintenance only verified admin profile login can recover a lost
+      // session and resume the job. This path cannot touch staff/student Auth.
+      const adminRecovery=departmentSagaEnabled() && await readGuard(ctx.tablesDB,GATE_ID)
+        && (await lookupProfileByLoginId(ctx.tablesDB,body.loginId))?.role==='admin';
+      const data = adminRecovery ? await handleAuthLogin(ctx,body)
+        : await withNormalRequest(ctx,()=>handleAuthLogin(ctx,body));
       return res.json({ ok: true, data });
     }
 
@@ -212,11 +226,21 @@ export default async ({ req, res, error }) => {
       return res.json({ ok: false, error: `Unknown action: ${action}` }, 400);
     }
 
-    const caller = await authenticateCaller(req, body, ctx);
-    assertExpectedSession(body, caller);
-    await authorizeMutationPassword(action, ctx, caller, body);
-    const data = await handler(ctx, caller, body);
-    return res.json({ ok: true, data });
+    // Authentication is read-only and precedes admission to avoid giving
+    // anonymous callers the ability to fill the private request guard table.
+    const caller=await authenticateCaller(req,body,ctx);
+    assertExpectedSession(body,caller);
+    const dispatch=async()=>{
+      await authorizeMutationPassword(action,ctx,caller,body);
+      return handler(ctx,caller,body);
+    };
+    const sagaRoute=['admin.departments.deletePreview','admin.departments.deleteConfirmed','admin.departments.deleteContinue','admin.departments.deleteStatus','admin.departments.deleteTakeover'].includes(action);
+    // Pure admin dashboard/profile/department reads let the administrator
+    // recover the job after restarting their app. All other API routes default
+    // to guarded admission, including notification reads with side effects.
+    const recoveryRead=['auth.me','admin.dashboard','admin.departments.list'].includes(action);
+    const data=sagaRoute||recoveryRead ? await dispatch() : await withNormalRequest(ctx,dispatch);
+    return res.json({ok:true,data});
   } catch (err) {
     if (err instanceof HttpError) {
       return res.json({ ok: false, error: err.message, code: err.code }, err.status);

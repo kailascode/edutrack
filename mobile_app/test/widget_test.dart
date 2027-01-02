@@ -225,16 +225,21 @@ void main() {
         await tap(find.text('Import Students from Excel'));
       }else{
         await tap(find.text('Upload Student Data'));
-        expect(find.text('Choose Department'),findsOneWidget);
+        expect(find.text('Excel import destination'),findsOneWidget);
         expect(picker.calls,0);
-        await tap(find.text('CSE'));
-        expect(find.text('Choose Batch'),findsOneWidget);
+        await tap(find.byKey(const ValueKey('excel-import-department')));
+        await tap(find.text('CSE').last);
+        expect(find.text('Excel import destination'),findsOneWidget);
+        await tap(find.byKey(const ValueKey('excel-import-batch')));
         expect(find.text('2022'),findsNothing);
-        await tap(find.text('2024-2028'));
-        expect(find.text('Choose Class'),findsOneWidget);
+        await tap(find.text('2024-2028').last);
+        expect(find.text('Excel import destination'),findsOneWidget);
+        await tap(find.byKey(const ValueKey('excel-import-class')));
         expect(find.text('Inactive class'),findsNothing);
         expect(picker.calls,0);
-        await tap(find.text('CSE A'));
+        await tap(find.text('CSE A').last);
+        expect(find.text('Excel import destination'),findsOneWidget);
+        await tap(find.text('Choose Excel file'));
       }
       expect(picker.calls,1);
       expect(find.text('Excel Import Preview'),findsOneWidget);
@@ -270,8 +275,11 @@ void main() {
     tester.view.physicalSize=const Size(430,1000);tester.view.devicePixelRatio=1;addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(MaterialApp(home:AdminWorkspaceScreen(adminId:'fixture',initialPassword:'not-live',onLogout:(){})));
     await tester.pumpAndSettle();
-    for(final label in ['Upload Student Data','CSE','2024-2028']){
-      await tester.tap(find.text(label));await tester.pumpAndSettle();
+    await tester.tap(find.text('Upload Student Data'));await tester.pumpAndSettle();
+    for(final choice in [('excel-import-department','CSE'),('excel-import-batch','2024-2028')]){
+      await tester.tap(find.byKey(ValueKey(choice.$1)));await tester.pumpAndSettle();
+      await tester.tap(find.text(choice.$2).last);await tester.pumpAndSettle();
+      expect(find.text('Excel import destination'),findsOneWidget);
     }
     expect(find.textContaining('No active classes'),findsOneWidget);
     expect(picker.calls,0);

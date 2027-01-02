@@ -26,14 +26,14 @@ void main(){
     var allow=false, calls=0;
     messenger.setMockMethodCallHandler(channel,(call) async {
       if(call.method=='binding')return 'account1';
-      if(call.method=='authenticate'){calls++;return allow;}
+      if(call.method=='authenticateRestore'){calls++;return allow?'unlocked':'passwordRequired';}
       throw PlatformException(code:'unexpected');
     });
-    expect(await BiometricUnlock.unlockRestore('account2'),isFalse);
+    expect(await BiometricUnlock.unlockRestore('account2'),BiometricRestoreResult.passwordRequired);
     expect(calls,0);
-    expect(await BiometricUnlock.unlockRestore('account1'),isFalse);
+    expect(await BiometricUnlock.unlockRestore('account1'),BiometricRestoreResult.passwordRequired);
     allow=true;
-    expect(await BiometricUnlock.unlockRestore('account1'),isTrue);
+    expect(await BiometricUnlock.unlockRestore('account1'),BiometricRestoreResult.unlocked);
     expect(calls,2);
   });
   test('Unconfigured account remains password-based', () async {
@@ -41,7 +41,7 @@ void main(){
       expect(call.method,'binding');
       return null;
     });
-    expect(await BiometricUnlock.unlockRestore('account1'),isTrue);
+    expect(await BiometricUnlock.unlockRestore('account1'),BiometricRestoreResult.unlocked);
   });
   testWidgets('Complaint open records only on detail entry and refreshes count',(tester)async{
     var opened=0;

@@ -79,6 +79,425 @@ class _ImportDestination {
   const _ImportDestination({required this.department,required this.departmentId,required this.admissionYear,required this.classId,required this.className});
 }
 
+// Keep all three dependent choices in the same dialog. In-flight responses
+// are discarded when a parent selection changes or the dialog is closed.
+class _ImportDestinationDialog extends StatefulWidget {
+  final List<Map<String,dynamic>> departments;
+  const _ImportDestinationDialog({required this.departments});
+  @override
+  State<_ImportDestinationDialog> createState() => _ImportDestinationDialogState();
+}
+
+class _ImportDestinationDialogState extends State<_ImportDestinationDialog> {
+  String? _departmentId, _batchId, _classId;
+  List<Map<String,dynamic>> _batches = [], _classes = [];
+  String? _batchError, _classError;
+  bool _loadingBatches = false, _loadingClasses = false;
+  int _batchGeneration = 0, _classGeneration = 0;
+
+  String _value(Map<String,dynamic> row, String key) => row[key]?.toString() ?? '';
+  List<Map<String,dynamic>> _rows(dynamic value) => value is List
+      ? value.whereType<Map>().map((row) => Map<String,dynamic>.from(row)).toList() : [];
+  Map<String,dynamic>? _selected(List<Map<String,dynamic>> rows, String idKey, String? id) {
+    for (final row in rows) {
+      if (id != null && _value(row,idKey) == id) return row;
+    }
+    return null;
+  }
+
+  Future<void> _selectDepartment(String? id) async {
+    final generation = ++_batchGeneration;
+    ++_classGeneration;
+    setState(() {
+      _departmentId=id; _batchId=null; _classId=null;
+      _batches=[]; _classes=[]; _batchError=null; _classError=null;
+      _loadingBatches=id!=null; _loadingClasses=false;
+    });
+    if (id==null) return;
+    try {
+      final response=await EduTrackApi.instance.request('admin.batches.list',payload:{'departmentId':id});
+      if (!mounted || generation!=_batchGeneration) return;
+      setState(() { _batches=_rows(response['batches']).where((row)=>
+        _value(row,'id').isNotEmpty && row['isActive']!=false && row['legacy']!=true &&
+        int.tryParse((row['admissionBatch']??row['startYear']).toString())!=null).toList();
+        _loadingBatches=false;
+      });
+    } catch(e) {
+      if (!mounted || generation!=_batchGeneration) return;
+      setState(() { _batchError='Could not load batches: ${e is EduTrackRequestException?e.message:e}'; _loadingBatches=false; });
+    }
+  }
+
+  Future<void> _selectBatch(String? id) async {
+    final generation=++_classGeneration;
+    setState(() {
+      _batchId=id; _classId=null; _classes=[]; _classError=null;
+      _loadingClasses=id!=null;
+    });
+    if (id==null) return;
+    try {
+      final response=await EduTrackApi.instance.request('admin.batchClasses.list',payload:{'batchId':id});
+      if (!mounted || generation!=_classGeneration) return;
+      setState(() { _classes=_rows(response['classes']).where((row)=>
+        _value(row,'id').isNotEmpty && row['isActive']==true).toList(); _loadingClasses=false; });
+    } catch(e) {
+      if (!mounted || generation!=_classGeneration) return;
+      setState(() { _classError='Could not load classes: ${e is EduTrackRequestException?e.message:e}'; _loadingClasses=false; });
+    }
+  }
+
+  Widget _selector({required String label,required String keyName,required String hint,
+    required List<Map<String,dynamic>> rows,required String idKey,required String labelKey,
+    required String? value,required ValueChanged<String?>? onChanged}) {
+    // Deduplicate by database ID so malformed responses cannot trigger a
+    // DropdownButton duplicate-value assertion.
+    final unique={for(final row in rows) if(_value(row,idKey).isNotEmpty) _value(row,idKey):row};
+    return InputDecorator(
+      decoration: InputDecoration(labelText:label,border:const OutlineInputBorder()),
+      child: DropdownButtonHideUnderline(child:DropdownButton<String>(
+        key:ValueKey(keyName), isExpanded:true, value:unique.containsKey(value)?value:null,
+        hint:Text(hint), onChanged:onChanged,
+        items:unique.entries.map((entry)=>DropdownMenuItem<String>(value:entry.key,
+          child:Text(_value(entry.value,labelKey),overflow:TextOverflow.ellipsis))).toList(),
+      )),
+    );
+  }
+
+  Widget _feedback({required bool loading,required String loadingText,required String? error,
+    required bool empty,required String emptyText,required VoidCallback retry}) {
+    if (loading) return Padding(padding:const EdgeInsets.only(top:8),child:Column(crossAxisAlignment:CrossAxisAlignment.start,
+      children:[Text(loadingText),const SizedBox(height:6),const LinearProgressIndicator()]));
+    if (error!=null) return Padding(padding:const EdgeInsets.only(top:8),child:Column(crossAxisAlignment:CrossAxisAlignment.start,
+      children:[Text(error,style:TextStyle(color:Theme.of(context).colorScheme.error)),TextButton.icon(onPressed:retry,icon:const Icon(Icons.refresh),label:const Text('Retry'))]));
+    return empty?Padding(padding:const EdgeInsets.only(top:8),child:Text(emptyText)):const SizedBox.shrink();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final department=_selected(widget.departments,r'$id',_departmentId);
+    final batch=_selected(_batches,'id',_batchId);
+    final section=_selected(_classes,'id',_classId);
+    final admissionYear=int.tryParse((batch?['admissionBatch']??batch?['startYear']).toString());
+    final canContinue=department!=null && batch!=null && section!=null && admissionYear!=null && !_loadingBatches && !_loadingClasses;
+    return AlertDialog(
+      title:const Text('Excel import destination'),
+      content:SizedBox(width:420,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+        const Text('Select the department, admission batch and class for the students in your Excel file.'),
+        const SizedBox(height:16),
+        _selector(label:'Department',keyName:'excel-import-department',hint:'Choose department',rows:widget.departments,
+          idKey:r'$id',labelKey:'department_code',value:_departmentId,onChanged:widget.departments.isEmpty?null:_selectDepartment),
+        if(widget.departments.isEmpty) const Padding(padding:EdgeInsets.only(top:8),child:Text('No active departments. Create a department and class first.')),
+        const SizedBox(height:16),
+        _selector(label:'Batch',keyName:'excel-import-batch',hint:'Choose batch',rows:_batches,idKey:'id',labelKey:'label',
+          value:_batchId,onChanged:_loadingBatches||_batches.isEmpty?null:_selectBatch),
+        _feedback(loading:_loadingBatches,loadingText:'Loading available batches…',error:_batchError,
+          empty:_departmentId!=null&&_batches.isEmpty,emptyText:'No registered active batches. Create a batch and class first.',retry:()=>_selectDepartment(_departmentId)),
+        const SizedBox(height:16),
+        _selector(label:'Class',keyName:'excel-import-class',hint:'Choose class',rows:_classes,idKey:'id',labelKey:'className',
+          value:_classId,onChanged:_loadingClasses||_classes.isEmpty?null:(id)=>setState(()=>_classId=id)),
+        _feedback(loading:_loadingClasses,loadingText:'Loading available classes…',error:_classError,
+          empty:_batchId!=null&&_classes.isEmpty,emptyText:'No active classes in this batch. Add a class first.',retry:()=>_selectBatch(_batchId)),
+      ]))),
+      actions:[TextButton(onPressed:()=>Navigator.pop(context),child:const Text('Cancel')),
+        FilledButton(onPressed:!canContinue?null:()=>Navigator.pop(context,_ImportDestination(
+          department:_value(department,'department_code'),departmentId:_departmentId!,admissionYear:admissionYear,
+          classId:_classId!,className:_value(section,'className'))),child:const Text('Choose Excel file'))],
+    );
+  }
+}
+
+// The server supplies a fresh dependency preview and verifies the exact
+// department code, both password entries and a matching preview token before
+// any permanent deletion. Never fall back to a client-side cascade.
+class _DepartmentDeleteDialog extends StatefulWidget {
+  final String departmentId, departmentCode;
+  final ValueChanged<Map<String,dynamic>?> onJobStatus;
+  const _DepartmentDeleteDialog({required this.departmentId,required this.departmentCode,required this.onJobStatus});
+  @override
+  State<_DepartmentDeleteDialog> createState()=>_DepartmentDeleteDialogState();
+}
+
+class _DepartmentDeleteDialogState extends State<_DepartmentDeleteDialog> {
+  final _code=TextEditingController(), _password=TextEditingController(), _again=TextEditingController();
+  Map<String,dynamic>? _preview, _job;
+  String? _error;
+  bool _loading=true, _busy=false, _autoContinue=false;
+  int _generation=0;
+  Timer? _continuation;
+
+  @override
+  void initState(){super.initState();_loadPreview();}
+  @override
+  void dispose(){_continuation?.cancel();_code.clear();_password.clear();_again.clear();_code.dispose();_password.dispose();_again.dispose();super.dispose();}
+
+  String _detail(Object e)=>e is EduTrackRequestException?e.message:e.toString();
+  void _clearCredentials(){_code.clear();_password.clear();_again.clear();}
+  void _stopContinuation(){_continuation?.cancel();_continuation=null;_autoContinue=false;}
+  bool get _hasJob=>_job?['inProgress']==true;
+  bool get _needsRetry=>_job?['needsRetry']==true || (_hasJob && _error!=null);
+  bool get _canDelete=>!_hasJob&&_preview?['canDelete']==true && (_preview?['blockers'] as List?)?.isEmpty==true;
+  bool get _matched=>_code.text==widget.departmentCode&&_password.text.isNotEmpty&&_password.text==_again.text;
+
+  // Only an explicit server completion for this department can dismiss with
+  // success. A running, retryable, failed, or ambiguous response never does.
+  void _acceptJob(Map<String,dynamic> result,{required bool continueAutomatically}){
+    if(result['departmentId']!=widget.departmentId ||
+        (result['departmentCode']!=null&&result['departmentCode']!=widget.departmentCode) ||
+        result['deleted'] is! bool || result['inProgress'] is! bool){
+      throw const FormatException('Deletion status could not be verified.');
+    }
+    if(result['deleted']==true&&result['inProgress']==false){
+      _stopContinuation();widget.onJobStatus(null);Navigator.pop(context,true);return;
+    }
+    if(result['inProgress']==true&&result['deleted']==false){
+      if(result['canTakeover']==true)throw const FormatException('This job belongs to another administrator. Review ownership recovery instead.');
+      if(result['jobId'] is! String||(result['jobId'] as String).isEmpty||result['counts'] is! Map){
+        throw const FormatException('The pending deletion job status was incomplete.');
+      }
+      if(result['departmentCode']==null)result={...result,'departmentCode':widget.departmentCode};
+      final retry=result['needsRetry']==true;
+      setState((){_job=result;_preview=null;_error=null;_loading=false;_busy=false;_autoContinue=continueAutomatically&&!retry;_clearCredentials();});
+      widget.onJobStatus(result);
+      if(_autoContinue)_scheduleContinuation();
+      return;
+    }
+    if(result['deleted']==false&&result['inProgress']==false&&result['phase']=='failed'){
+      _stopContinuation();widget.onJobStatus(null);
+      setState((){_job=null;_preview=null;_loading=false;_busy=false;_clearCredentials();
+        _error=(result['message']?.toString().isNotEmpty==true?result['message']:'Deletion stopped before permanent cleanup.').toString()+' Refresh and review a new preview.';});
+      return;
+    }
+    throw const FormatException('Deletion status could not be verified.');
+  }
+
+  Future<void> _loadPreview() async {
+    final generation=++_generation;_stopContinuation();
+    setState((){_loading=true;_error=null;_preview=null;_clearCredentials();});
+    try{
+      final preview=await EduTrackApi.instance.request('admin.departments.deletePreview',payload:{'departmentId':widget.departmentId});
+      if(!mounted||generation!=_generation)return;
+      if(preview['inProgress']==true||preview['deleted']==true||preview['phase']=='failed'){
+        // Discovering a saved job is read-only. Wait for explicit Resume.
+        _acceptJob(preview,continueAutomatically:false);return;
+      }
+      if(preview['departmentId']!=widget.departmentId || preview['departmentCode']!=widget.departmentCode ||
+          preview['counts'] is! Map || preview['blockers'] is! List || preview['canDelete'] is! bool){
+        throw const FormatException('Department details changed or the preview was incomplete. Close and reopen the department list.');
+      }
+      if(preview['canDelete']==true && (preview['previewToken'] is! String || (preview['previewToken'] as String).isEmpty)){
+        throw const FormatException('The server did not return a valid deletion preview.');
+      }
+      setState((){_preview=preview;_job=null;_loading=false;});
+      widget.onJobStatus(null);
+    }catch(e){if(mounted&&generation==_generation)setState((){_error=_detail(e);_loading=false;});}
+  }
+
+  Future<void> _delete() async {
+    if(!_canDelete||!_matched||_loading||_busy)return;
+    final payload=<String,dynamic>{'departmentId':widget.departmentId,'departmentCode':_code.text,'previewToken':_preview!['previewToken'],
+      'confirm':true,'confirmPassword':_password.text,'confirmPasswordAgain':_again.text};
+    setState((){_busy=true;_clearCredentials();});
+    try{
+      final result=await EduTrackApi.instance.request('admin.departments.deleteConfirmed',payload:payload);
+      if(!mounted)return;
+      _acceptJob(result,continueAutomatically:true);
+    }catch(e){
+      if(mounted)setState((){_busy=false;_preview=null;_error='Department deletion not confirmed: ${_detail(e)}. Refresh the preview before retrying.';});
+    }finally{payload.remove('confirmPassword');payload.remove('confirmPasswordAgain');}
+  }
+
+  void _scheduleContinuation(){
+    _continuation?.cancel();
+    if(!_autoContinue||!_hasJob||_busy)return;
+    _continuation=Timer(const Duration(seconds:2),(){if(mounted&&_autoContinue)_continueJob();});
+  }
+
+  Future<void> _continueJob() async {
+    if(_busy||_loading||!_hasJob)return;
+    _continuation?.cancel();
+    final jobId=_job!['jobId'];
+    setState((){_busy=true;_error=null;_autoContinue=true;});
+    try{
+      final result=await EduTrackApi.instance.request('admin.departments.deleteContinue',payload:{'departmentId':widget.departmentId,'jobId':jobId});
+      if(!mounted)return;
+      if(result['jobId']!=jobId)throw const FormatException('The server returned a different deletion job.');
+      _acceptJob(result,continueAutomatically:true);
+    }catch(e){
+      if(mounted){_stopContinuation();setState((){_busy=false;_error='Deletion is not confirmed complete: ${_detail(e)}. Continue the same pending job when ready.';});}
+    }
+  }
+
+  String _phaseLabel(String phase){
+    const labels={'drain':'Waiting for existing operations','verifyAccounts':'Verifying linked accounts','verifyFiles':'Verifying linked files',
+      'verifyAborted':'Verifying previous uploads','deleteAccounts':'Removing confirmed accounts','deleteFiles':'Removing confirmed files',
+      'deleteRows':'Removing confirmed records','finalize':'Finalizing and recording the deletion','completed':'Completed','failed':'Stopped'};
+    return labels[phase]??'Processing the confirmed deletion';
+  }
+
+  String _countLabel(String key){
+    const labels={'departments':'Departments','classes':'Classes / batch records','subjects':'Subjects','students':'Students','staff':'Staff',
+      'class_assignments':'Class assignments','staff_class_selections':'Staff class selections','attendance':'Attendance records','assignments':'Assignments',
+      'submissions':'Assignment submissions','notices':'Notices','study_materials':'Study materials','notifications':'Notifications'};
+    if(labels.containsKey(key))return labels[key]!;
+    final text=key.replaceAll('_',' ');
+    return text.isEmpty?'Other linked records':text[0].toUpperCase()+text.substring(1);
+  }
+
+  @override
+  Widget build(BuildContext context){
+    final counts=(_job?['counts']??_preview?['counts']) as Map? ?? {};
+    final blockers=_preview?['blockers'] as List? ?? [];
+    final cleanupSteps=_preview?['cleanupSteps'] as List? ?? [];
+    final completed=(_job?['completedCount'] as num?)?.toInt()??0;
+    final total=(_job?['totalCount'] as num?)?.toInt()??0;
+    final progress=total>0?(completed/total).clamp(0.0,1.0).toDouble():null;
+    return PopScope(canPop:!_busy&&!_hasJob,child:AlertDialog(
+      title:Text(_hasJob?'Deletion in progress: ${widget.departmentCode}':'Permanently delete ${widget.departmentCode}?'),
+      content:SizedBox(width:420,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+        const Text('This action permanently removes the department and the linked records listed by the server. It cannot be undone.',style:TextStyle(fontWeight:FontWeight.w600)),
+        const SizedBox(height:12),
+        if(_loading)...[const Text('Checking linked records.'),const SizedBox(height:8),const LinearProgressIndicator()],
+        if(_error!=null)...[Text(_error!,style:TextStyle(color:Theme.of(context).colorScheme.error)),
+          if(!_hasJob)TextButton.icon(onPressed:_busy?null:_loadPreview,icon:const Icon(Icons.refresh),label:const Text('Refresh preview'))],
+        if(_preview!=null||_hasJob)...[
+          const Text('Records included in this deletion:',style:TextStyle(fontWeight:FontWeight.bold)),const SizedBox(height:6),
+          ...counts.entries.where((entry)=>entry.value is num&&(entry.value as num)>0).map((entry)=>Padding(padding:const EdgeInsets.symmetric(vertical:3),child:Row(children:[Expanded(child:Text(_countLabel(entry.key.toString()))),Text(entry.value.toString(),style:const TextStyle(fontWeight:FontWeight.w600))]))),
+        ],
+        if(_preview!=null)...[
+          if(blockers.isNotEmpty)...[const Divider(),const Text('Deletion blocked',style:TextStyle(fontWeight:FontWeight.bold)),...blockers.map((reason)=>Padding(padding:const EdgeInsets.only(top:5),child:Text('• $reason')))],
+          if(cleanupSteps.isNotEmpty)...[const Divider(),const Text('Required cleanup',style:TextStyle(fontWeight:FontWeight.bold)),...cleanupSteps.whereType<Map>().map((step)=>Padding(padding:const EdgeInsets.only(top:5),child:Text('${step['count']??''} ${step['description']??''}')))],
+          if(!_canDelete)...[const SizedBox(height:8),const Text('Resolve the listed blockers using the approved account, file or data-management actions, then refresh this preview.'),TextButton.icon(onPressed:_loadPreview,icon:const Icon(Icons.refresh),label:const Text('Refresh preview'))],
+          if(_canDelete)...[
+            const Divider(),Text('Type ${widget.departmentCode} exactly, then enter your current Admin password twice to confirm.'),const SizedBox(height:12),
+            TextField(controller:_code,enabled:!_busy,autocorrect:false,enableSuggestions:false,onChanged:(_)=>setState((){}),decoration:InputDecoration(labelText:'Department code',errorText:_code.text.isNotEmpty&&_code.text!=widget.departmentCode?'Department code does not match':null)),
+            const SizedBox(height:8),TextField(controller:_password,enabled:!_busy,obscureText:true,autocorrect:false,enableSuggestions:false,onChanged:(_)=>setState((){}),decoration:const InputDecoration(labelText:'Admin password')),
+            const SizedBox(height:8),TextField(controller:_again,enabled:!_busy,obscureText:true,autocorrect:false,enableSuggestions:false,onChanged:(_)=>setState((){}),decoration:InputDecoration(labelText:'Confirm password',errorText:_again.text.isNotEmpty&&_password.text!=_again.text?'Passwords do not match':null)),
+          ],
+        ],
+        if(_hasJob)...[
+          const Divider(),Text(_phaseLabel(_job?['phase']?.toString()??''),style:const TextStyle(fontWeight:FontWeight.bold)),
+          const SizedBox(height:8),LinearProgressIndicator(value:progress),const SizedBox(height:6),
+          if(total>0)Text('$completed of $total confirmed steps'),
+          if((_job?['message']??'').toString().isNotEmpty)Text(_job!['message'].toString()),
+          if(_needsRetry)const Text('Deletion is incomplete. Retry the same authorized job to resume safely.',style:TextStyle(fontWeight:FontWeight.w600)),
+          const SizedBox(height:8),const Text('The job was authorized with your matching Admin passwords. Only the same signed-in Admin can continue it. EduTrack may remain temporarily paused until deletion finishes.'),
+          if(!_autoContinue&&!_busy&&!_needsRetry)const Text('Select Continue deletion to resume this job.'),
+        ],
+        if(_busy)...[const SizedBox(height:12),Text(_hasJob?'Running the next confirmed step.':'Submitting the confirmed deletion.'),const LinearProgressIndicator()],
+      ]))),
+      actions:[TextButton(onPressed:_busy?null:(){_stopContinuation();Navigator.pop(context,false);},child:Text(_hasJob?'Pause and close':'Cancel')),
+        if(_hasJob)FilledButton(onPressed:_busy||_loading||_autoContinue?null:_continueJob,child:Text(_needsRetry?'Retry deletion':'Continue deletion'))
+        else FilledButton(style:FilledButton.styleFrom(backgroundColor:Colors.red),onPressed:_canDelete&&_matched&&!_busy?_delete:null,child:const Text('Permanently delete'))],
+    ));
+  }
+
+}
+
+// Ownership recovery never starts or advances a deletion. It is a separate,
+// explicit and audited server action for an already-confirmed exact job.
+class _DepartmentTakeoverDialog extends StatefulWidget {
+  final Map<String,dynamic> pending;
+  const _DepartmentTakeoverDialog({required this.pending});
+  @override
+  State<_DepartmentTakeoverDialog> createState()=>_DepartmentTakeoverDialogState();
+}
+
+class _DepartmentTakeoverDialogState extends State<_DepartmentTakeoverDialog> {
+  final _code=TextEditingController(),_password=TextEditingController(),_again=TextEditingController();
+  Map<String,dynamic>? _status;
+  bool _loading=true,_busy=false,_unavailableConfirmed=false,_verifiedTransfer=false;
+  String? _error;
+  String get _departmentCode=>widget.pending['departmentCode'].toString();
+  String get _departmentId=>widget.pending['departmentId'].toString();
+  String get _jobId=>widget.pending['jobId'].toString();
+  bool get _sameJob=>_status?['jobId']==_jobId&&_status?['departmentId']==_departmentId&&_status?['departmentCode']==_departmentCode;
+  bool get _canTakeover=>_error==null&&_sameJob&&_status?['inProgress']==true&&_status?['canTakeover']==true;
+  bool get _owned=>_sameJob&&_status?['inProgress']==true&&_status?['canTakeover']!=true&&_status?['maintenance']!=true;
+  bool get _matched=>_unavailableConfirmed&&_code.text==_departmentCode&&_password.text.isNotEmpty&&_password.text==_again.text;
+
+  @override
+  void initState(){super.initState();_refresh();}
+  @override
+  void dispose(){_code.clear();_password.clear();_again.clear();_code.dispose();_password.dispose();_again.dispose();super.dispose();}
+  void _clear(){_code.clear();_password.clear();_again.clear();_unavailableConfirmed=false;}
+  String _detail(Object e)=>e is EduTrackRequestException?e.message:e.toString();
+  Future<void> _refresh() async {
+    if(_busy)return;
+    setState((){_loading=true;_status=null;_error=null;_verifiedTransfer=false;_clear();});
+    try{
+      final status=await EduTrackApi.instance.request('admin.departments.deleteStatus');
+      if(!mounted)return;
+      if(status['inProgress']==true && (status['jobId']!=_jobId||status['departmentId']!=_departmentId||status['departmentCode']!=_departmentCode)){
+        throw const FormatException('The pending job or department changed. Close this dialog and check the new status.');
+      }
+      if(status['inProgress'] is! bool)throw const FormatException('The pending job status could not be verified.');
+      setState((){_status=status;_loading=false;});
+    }catch(e){if(mounted)setState((){_error=_detail(e);_loading=false;});}
+  }
+
+  Future<void> _takeover() async {
+    if(!_canTakeover||!_matched||_loading||_busy)return;
+    final payload=<String,dynamic>{'departmentId':_departmentId,'departmentCode':_code.text,'jobId':_jobId,'confirmTakeover':true,
+      'confirmPassword':_password.text,'confirmPasswordAgain':_again.text};
+    setState((){_busy=true;_error=null;_clear();});
+    try{
+      final result=await EduTrackApi.instance.request('admin.departments.deleteTakeover',payload:payload);
+      if(!mounted)return;
+      if(result['jobId']!=_jobId||result['departmentId']!=_departmentId||result['departmentCode']!=_departmentCode||result['deleted']!=false||result['inProgress']!=true){
+        throw const FormatException('Ownership recovery response could not be verified.');
+      }
+      if(result['canTakeover']==false&&result['ownerStatus']=='active-session'){
+        setState((){_status=result;_busy=false;_verifiedTransfer=true;});
+      }else if(result['canTakeover']==true&&result['needsRetry']==true){
+        setState((){_status=result;_busy=false;_error='Ownership was not changed. ${result['message']??'Wait for the active worker, then refresh status.'}';});
+      }else{throw const FormatException('Ownership could not be verified. Refresh the current status.');}
+    }catch(e){
+      if(mounted)setState((){_busy=false;_status=null;_error='Ownership recovery not confirmed: ${_detail(e)}. Refresh status before retrying.';});
+    }finally{payload.remove('confirmPassword');payload.remove('confirmPasswordAgain');}
+  }
+
+  String _ownerLabel(dynamic value){
+    switch(value){case 'active':return 'Original Admin account is active';case 'unavailable':return 'Original Admin account is unavailable';case 'active-session':return 'Your active Admin session';default:return 'Original Admin availability is unknown';}
+  }
+  @override
+  Widget build(BuildContext context){
+    final counts=_status?['counts'];
+    return PopScope(canPop:!_busy,child:AlertDialog(
+      title:Text('Review deletion ownership: $_departmentCode'),
+      content:SizedBox(width:420,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+        const Text('Another Admin already authorized a permanent department deletion. Take ownership only if that administrator cannot resume. This transfers responsibility for the same confirmed job and is audited; it does not start the deletion.',style:TextStyle(fontWeight:FontWeight.w600)),
+        const SizedBox(height:12),
+        if(_loading)...[const Text('Checking current job ownership.'),const LinearProgressIndicator()],
+        if(_error!=null)...[Text(_error!,style:TextStyle(color:Theme.of(context).colorScheme.error)),const SizedBox(height:8)],
+        if(_status!=null&&_sameJob)...[
+          Text('Department: $_departmentCode'),Text('Job: $_jobId'),Text('Owner status: ${_ownerLabel(_status!['ownerStatus'])}'),
+          Text('Current phase: ${_status!['phase']??'Unknown'}'),
+          if(_status!['totalCount'] is num)Text('${_status!['completedCount']??0} of ${_status!['totalCount']} confirmed steps'),
+          if(counts is Map)...[const SizedBox(height:8),const Text('Original approved records:',style:TextStyle(fontWeight:FontWeight.bold)),
+            ...counts.entries.where((entry)=>entry.value is num&&(entry.value as num)>0).map((entry)=>Text('${entry.key.toString().replaceAll('_',' ')}: ${entry.value}'))],
+          if(_verifiedTransfer)...[const Divider(),const Text('Ownership recovered and recorded in the Admin audit log. Return to the pending job to continue when ready.',style:TextStyle(fontWeight:FontWeight.bold))],
+          if(_owned&&!_verifiedTransfer)const Text('This job is already assigned to your active Admin account. No new ownership change is required.'),
+        ],
+        if(_status?['inProgress']==false)const Text('This job is no longer in progress. Close and check deletion status.'),
+        if(_canTakeover)...[
+          const Divider(),
+          CheckboxListTile(contentPadding:EdgeInsets.zero,title:const Text('I confirm the original Admin cannot resume this job.'),value:_unavailableConfirmed,onChanged:_busy?null:(value)=>setState(()=>_unavailableConfirmed=value??false)),
+          Text('Type $_departmentCode exactly and enter your current Admin password twice.'),const SizedBox(height:8),
+          TextField(controller:_code,enabled:!_busy,autocorrect:false,enableSuggestions:false,onChanged:(_)=>setState((){}),decoration:InputDecoration(labelText:'Department code',errorText:_code.text.isNotEmpty&&_code.text!=_departmentCode?'Department code does not match':null)),
+          const SizedBox(height:8),TextField(controller:_password,enabled:!_busy,obscureText:true,autocorrect:false,enableSuggestions:false,onChanged:(_)=>setState((){}),decoration:const InputDecoration(labelText:'Admin password')),
+          const SizedBox(height:8),TextField(controller:_again,enabled:!_busy,obscureText:true,autocorrect:false,enableSuggestions:false,onChanged:(_)=>setState((){}),decoration:InputDecoration(labelText:'Confirm password',errorText:_again.text.isNotEmpty&&_again.text!=_password.text?'Passwords do not match':null)),
+        ],
+        if(_busy)...[const SizedBox(height:12),const Text('Verifying ownership transfer.'),const LinearProgressIndicator()],
+      ]))),
+      actions:[TextButton(onPressed:_busy?null:()=>Navigator.pop(context,_status),child:const Text('Close')),
+        if(_owned)FilledButton(onPressed:()=>Navigator.pop(context,_status),child:const Text('Return to pending job'))
+        else ...[TextButton(onPressed:_busy||_loading?null:_refresh,child:const Text('Refresh status')),
+          FilledButton(onPressed:_canTakeover&&_matched&&!_busy&&!_loading?_takeover:null,child:const Text('Take over confirmed job'))],
+      ],
+    ));
+  }
+}
+
 class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
   bool _exitDialogOpen = false;
   int _tab = 0;
@@ -112,6 +531,32 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
   final Map<String, Map<String, dynamic>> _studentRows = {};
   final Map<String, Map<String, dynamic>> _staffRows = {};
   bool _directoryReady = false, _directoryLoading = false, _savingDirectory = false;
+  bool _departmentDeletionMaintenance=false, _checkingDeletionStatus=false;
+  Map<String,dynamic>? _pendingDepartmentDeletion;
+  void _recordDeletionStatus(Map<String,dynamic>? status){
+    if(mounted)setState((){_pendingDepartmentDeletion=status;_departmentDeletionMaintenance=status!=null;});
+  }
+  Future<void> _checkDeletionStatus({bool refreshDirectory=false}) async {
+    if(_checkingDeletionStatus||!mounted)return;
+    setState(()=>_checkingDeletionStatus=true);
+    try{
+      final status=await EduTrackApi.instance.request('admin.departments.deleteStatus');
+      if(!mounted)return;
+      if(status['inProgress']==true){
+        if(status['departmentId'] is! String||status['departmentCode'] is! String||status['jobId'] is! String||status['counts'] is! Map){
+          throw const FormatException('Pending department status was incomplete.');
+        }
+        _recordDeletionStatus(status);
+      }else if(status['inProgress']==false){
+        _recordDeletionStatus(null);
+        if(status['maintenance']==true){setState(()=>_departmentDeletionMaintenance=true);}
+        else if(refreshDirectory){await _loadDirectory();}
+      }else{throw const FormatException('Department deletion status could not be verified.');}
+    }catch(error){
+      if(mounted){setState(()=>_departmentDeletionMaintenance=true);_message('Unable to check pending deletion: ${error is EduTrackRequestException?error.message:error}');}
+    }finally{if(mounted)setState(()=>_checkingDeletionStatus=false);}
+  }
+
   final List<AdminStudent> _students = [];
   final List<AdminStaff> _staff = [];
   final List<_AdminNotice> _notices = _sharedAdminNotices;
@@ -208,7 +653,13 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
       });
       return true;
     } catch (error) {
-      if (mounted) { setState(() => _directoryReady = false); _message('Could not load database records: $error'); }
+      if (mounted) {
+        setState(() => _directoryReady = false);
+        if(error is EduTrackRequestException&&error.code=='DEPARTMENT_MAINTENANCE'){
+          setState(()=>_departmentDeletionMaintenance=true);
+          await _checkDeletionStatus();
+        }else{_message('Could not load database records: $error');}
+      }
       return false;
     } finally { _directoryLoading = false; _directoryLoad = null; }
   }
@@ -429,27 +880,32 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
   Future<void> _removeDepartment(String department) async {
     final row=_departmentRows[department];
     if(row==null)return;
-    final approved=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
-      title:const Text('Delete unused department?'),
-      content:Text('Delete '+department+'? Only an unused department can be removed. If it has linked classes, batches, staff, students, subjects, notices or a HOD, it will remain unchanged.'),
-      actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),
-        FilledButton(style:FilledButton.styleFrom(backgroundColor:Colors.red),onPressed:()=>Navigator.pop(ctx,true),child:const Text('Delete Department'))],
-    ));
-    if(approved!=true || !mounted)return;
-    if(!await _confirmPassword('delete department')||!mounted)return;
-    await _saveDirectory(()async{await EduTrackApi.instance.request('admin.departments.remove',payload:{
-      'departmentId':row[r'$id'],'confirm':true,'confirmPassword':_password,
-    });},'Unused department deleted.',onFailure:(detail)async{
-      final linked=detail.toLowerCase().contains('department has')||detail.toLowerCase().contains('department was linked');
-      await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(
-        title:Text('Department $department not deleted'),
-        content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
-          Text(detail),
-          if(linked)...[const SizedBox(height:12),const Text('Open the department first. Remove or reassign linked students and staff, remove unused classes and batches, clear HOD assignments, and resolve any linked subjects or notices. Then return here to delete the unused department. Existing academic records are protected; nothing was deleted.')],
-        ])),
-        actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('OK'))],
-      ));
-    });
+    await _openDepartmentDeleteDialog(_val(row,r'$id'),_val(row,'department_code'));
+  }
+  Future<void> _openDepartmentTakeoverDialog() async {
+    final pending=_pendingDepartmentDeletion;
+    if(_savingDirectory||pending==null||pending['canTakeover']!=true)return;
+    setState(()=>_savingDirectory=true);
+    try{
+      final status=await showDialog<Map<String,dynamic>>(context:context,barrierDismissible:false,builder:(_)=>_DepartmentTakeoverDialog(pending:Map<String,dynamic>.of(pending)));
+      if(!mounted)return;
+      if(status!=null&&status['inProgress']==true){_recordDeletionStatus(status);}
+      else{await _checkDeletionStatus(refreshDirectory:true);}
+    }finally{if(mounted)setState(()=>_savingDirectory=false);else{_savingDirectory=false;}}
+  }
+  Future<void> _openDepartmentDeleteDialog(String departmentId,String departmentCode) async {
+    if(_savingDirectory||departmentId.isEmpty||departmentCode.isEmpty)return;
+    if(_pendingDepartmentDeletion?['canTakeover']==true){_message('Review the ownership recovery option before resuming another Admin’s job.');return;}
+    _savingDirectory=true;
+    try {
+      final deleted=await showDialog<bool>(context:context,barrierDismissible:false,builder:(_)=>_DepartmentDeleteDialog(
+        departmentId:departmentId,departmentCode:departmentCode,onJobStatus:_recordDeletionStatus));
+      if(deleted!=true||!mounted)return;
+      _recordDeletionStatus(null);
+      final refreshed=await _loadDirectory();
+      if(!mounted)return;
+      _message(refreshed?'Department $departmentCode deleted.':'Department $departmentCode deleted. Reopen Admin to refresh.');
+    }finally{if(mounted)setState(()=>_savingDirectory=false);else{_savingDirectory=false;}}
   }
 
   Map<String,dynamic>? _batchRow(String department, String batch) {
@@ -836,58 +1292,16 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
   void _setImportStatus(String? status){if(mounted)setState(()=>_importStatus=status);}
 
 
-  Future<Map<String,dynamic>?> _chooseImportOption({
-    required String title,
-    required List<Map<String,dynamic>> options,
-    required String Function(Map<String,dynamic>) label,
-    required String emptyMessage,
-  }) async {
-    if(!mounted)return null;
-    return showDialog<Map<String,dynamic>>(context:context,builder:(ctx)=>AlertDialog(
-      title:Text(title),
-      content:options.isEmpty?Text(emptyMessage):SizedBox(width:420,height:300,child:ListView(
-        children:options.map((row)=>ListTile(
-          title:Text(label(row)),trailing:const Icon(Icons.chevron_right),
-          onTap:()=>Navigator.pop(ctx,row),
-        )).toList(),
-      )),
-      actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cancel'))],
-    ));
-  }
-
   Future<_ImportDestination?> _chooseImportDestination() async {
-    if(!await _readyDirectory() || !mounted)return null;
+    if (!await _readyDirectory() || !mounted) return null;
     _setImportStatus(null);
-    final department=await _chooseImportOption(title:'Choose Department',
-      options:_departments.map((code)=>_departmentRows[code]).whereType<Map<String,dynamic>>().toList(),
-      label:(row)=>_val(row,'department_code'),
-      emptyMessage:'No active departments are available for import. Create a department and class first.');
-    if(department==null || !mounted)return null;
-    final departmentId=_val(department,r'$id'),code=_val(department,'department_code');
-    try{
-      _setImportStatus('Loading available batches…');
-      final batchResponse=await EduTrackApi.instance.request('admin.batches.list',payload:{'departmentId':departmentId});
-      if(!mounted)return null;
-      final batchOptions=_mappedRows(batchResponse['batches']).where((row)=>
-        row['id']!=null && row['isActive']!=false && row['legacy']!=true &&
-        int.tryParse((row['admissionBatch']??row['startYear']).toString())!=null).toList();
-      _setImportStatus(null);
-      final batch=await _chooseImportOption(title:'Choose Batch',options:batchOptions,
-        label:(row)=>_val(row,'label'),emptyMessage:'No registered active batches exist in this department. Create a batch and class first.');
-      if(batch==null || !mounted)return null;
-      final batchId=_val(batch,'id');
-      final admissionYear=int.parse((batch['admissionBatch']??batch['startYear']).toString());
-      _setImportStatus('Loading available classes…');
-      final classResponse=await EduTrackApi.instance.request('admin.batchClasses.list',payload:{'batchId':batchId});
-      if(!mounted)return null;
-      final classOptions=_mappedRows(classResponse['classes']).where((row)=>row['id']!=null && row['isActive']==true).toList();
-      _setImportStatus(null);
-      final section=await _chooseImportOption(title:'Choose Class',options:classOptions,
-        label:(row)=>_val(row,'className'),emptyMessage:'No active classes exist in this batch. Add a class first.');
-      if(section==null || !mounted)return null;
-      return _ImportDestination(department:code,departmentId:departmentId,
-        admissionYear:admissionYear,classId:_val(section,'id'),className:_val(section,'className'));
-    }catch(e){_message('Could not load import destinations: $e');return null;}
+    return showDialog<_ImportDestination>(
+      context: context,
+      builder: (_) => _ImportDestinationDialog(
+        departments: _departments.map((code) => _departmentRows[code])
+            .whereType<Map<String, dynamic>>().map((row) => Map<String,dynamic>.of(row)).toList(),
+      ),
+    );
   }
 
   Future<void> _importStudents() async {
@@ -1484,6 +1898,17 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
       backgroundColor: adminBg,
       appBar: AppBar(leading: _isNested ? IconButton(onPressed: _goBack, icon: const Icon(Icons.arrow_back)) : null, title: Text(title, style: const TextStyle(fontWeight: FontWeight.bold)), backgroundColor: Colors.white, foregroundColor: adminText, elevation: 0),
       body: SafeArea(child: Column(children:[
+        if(_departmentDeletionMaintenance) Padding(padding:const EdgeInsets.fromLTRB(16,8,16,4),child:Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+          Text(_pendingDepartmentDeletion==null?'EduTrack temporarily paused':'Pending deletion: ${_pendingDepartmentDeletion!['departmentCode']}',style:const TextStyle(fontWeight:FontWeight.bold)),
+          const Text('A confirmed department deletion must finish before normal operations resume.'),
+          if(_checkingDeletionStatus)const LinearProgressIndicator(),
+          if(_pendingDepartmentDeletion?['canTakeover']==true)...[
+            const Text('This job was confirmed by another Admin. Review recovery only if that administrator cannot resume.'),
+            FilledButton(onPressed:_savingDirectory||_checkingDeletionStatus?null:_openDepartmentTakeoverDialog,child:const Text('Review ownership recovery')),
+            TextButton(onPressed:_savingDirectory||_checkingDeletionStatus?null:()=>_checkDeletionStatus(refreshDirectory:true),child:const Text('Check deletion status')),
+          ] else if(_pendingDepartmentDeletion!=null)FilledButton(onPressed:_savingDirectory||_checkingDeletionStatus?null:()=>_openDepartmentDeleteDialog(_pendingDepartmentDeletion!['departmentId'].toString(),_pendingDepartmentDeletion!['departmentCode'].toString()),child:const Text('Resume deletion'))
+          else TextButton(onPressed:_checkingDeletionStatus?null:()=>_checkDeletionStatus(refreshDirectory:true),child:const Text('Check deletion status')),
+        ])))),
         if(_importStatus!=null) Padding(padding:const EdgeInsets.fromLTRB(16,8,16,4),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(_importStatus!,style:const TextStyle(fontWeight:FontWeight.w600)),const SizedBox(height:6),const LinearProgressIndicator()])),
         Expanded(child:SingleChildScrollView(padding: const EdgeInsets.all(16), child: _content())),
       ])),

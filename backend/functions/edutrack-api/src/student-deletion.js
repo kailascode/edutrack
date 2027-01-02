@@ -71,7 +71,7 @@ async function verifyIdentity(ctx,caller,id) {
   return {row,identity,marker};
 }
 
-async function planStudent(ctx,caller,id) {
+export async function planStudent(ctx,caller,id) {
   const {tablesDB:db}=ctx;
   const verified=await verifyIdentity(ctx,caller,id);
   const {row}=verified, auth=row.auth_user_id;

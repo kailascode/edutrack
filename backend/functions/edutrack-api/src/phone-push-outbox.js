@@ -1,4 +1,5 @@
 import { Query } from 'node-appwrite';
+import { enabled as departmentSagaEnabled } from './department-deletion-guard.js';
 import { DB_ID, sha256Hex, parseBody } from './helpers.js';
 import { phonePushEnabled,sendPhonePublication } from './phone-push.js';
 import { noticePublished } from './admin-notice-notifications.js';
@@ -32,7 +33,7 @@ export async function enqueuePhonePublication(ctx,event,{env=process.env,budgetM
   })();
   // A slow database enqueue cannot delay the committed publication significantly.
   // A timed-out response is uncertain; the private job may or may not have been created.
-  return limitTime(result,budgetMs,{status:'enqueue-unconfirmed'});
+  return departmentSagaEnabled()?result:limitTime(result,budgetMs,{status:'enqueue-unconfirmed'});
 }
 
 // Only platform-produced row-create events from this exact private table. SDK
@@ -101,11 +102,15 @@ export async function runPhonePushJob(ctx,id,{env=process.env,budgetMs=18000}={}
   })();
   let timer;
   const result=await Promise.race([work,new Promise(resolve=>{timer=setTimeout(()=>{controller.abort();resolve({status:'timed-out'});},budgetMs);})]).finally(()=>clearTimeout(timer));
+  // If the department maintenance gate is activated, do not return while an
+  // aborted provider operation could still write an audit or job row.
+  if(departmentSagaEnabled())await work;
   // Only owner of the durable claim may write a result. If unclaimed and stale,
   // safe to leave queued until expiry cleanup; a duplicate event cannot override.
   if(ownsClaim){
     const status=result.status==='submitted'?'accepted':result.status;
-    await limitTime(db.updateRow({...ref(id),data:{status,accepted_count:progress.accepted,failed_count:progress.failed}}).catch(()=>null),1500,null);
+    const update=db.updateRow({...ref(id),data:{status,accepted_count:progress.accepted,failed_count:progress.failed}}).catch(()=>null);
+    await (departmentSagaEnabled()?update:limitTime(update,1500,null));
     return {status,accepted:progress.accepted,failed:progress.failed,...(['partial','timed-out','unavailable'].includes(status)?{retry:'not-automatic'}:{})};
   }
   return result;

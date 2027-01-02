@@ -73,7 +73,7 @@ class _LoginScreenState extends State<LoginScreen> {
   final userController = TextEditingController();
   final passwordController = TextEditingController();
 
-  bool _signingIn = false, _restoring = false;
+  bool _signingIn = false, _restoring = false, _restoreLocked = false;
   String? _firstLoginId;
   String? _firstLoginRole;
   String? _newPasswordDraft;
@@ -115,7 +115,16 @@ class _LoginScreenState extends State<LoginScreen> {
         return;
       }
       final role=actual![0].toUpperCase()+actual.substring(1);
-      if(!await BiometricUnlock.unlockRestore(profile['authUserId']?.toString()??'')){
+      final unlock=await BiometricUnlock.unlockRestore(profile['authUserId']?.toString()??'');
+      if(!mounted)return;
+      if(unlock==BiometricRestoreResult.cancelled){
+        // Android Back dismisses the biometric prompt, not the saved session.
+        // Keep this screen locked even if the platform cannot close the activity.
+        setState(()=>_restoreLocked=true);
+        await _exitLockedSession();
+        return;
+      }
+      if(unlock!=BiometricRestoreResult.unlocked){
         await _clearLoginSession();
         if(mounted)_loginMessage('Sign in with your password to continue.');
         return;
@@ -126,7 +135,17 @@ class _LoginScreenState extends State<LoginScreen> {
     }catch(_){if(mounted)await _clearLoginSession();}
     // Keep the loading screen until the successful replacement route disposes
     // this screen. Otherwise the login form flashes during the transition.
-    finally{if(mounted&&!openedWorkspace)setState(()=>_restoring=false);}
+    finally{if(mounted&&!openedWorkspace&&!_restoreLocked)setState(()=>_restoring=false);}
+  }
+
+  Future<void> _exitLockedSession()async{
+    try{await SystemNavigator.pop();}catch(_){/* Keep the session locked. */}
+  }
+
+  void _retryLockedSession(){
+    if(!_restoreLocked)return;
+    setState(()=>_restoreLocked=false);
+    _restoreExistingSession();
   }
 
   void _openWorkspace(String role,String verifiedId,String enteredPassword){
@@ -293,6 +312,23 @@ class _LoginScreenState extends State<LoginScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if(_restoreLocked){
+      // Normally Android exits immediately. A cancelled or unsupported platform
+      // exit must never expose the signed-in workspace or the login form.
+      return Scaffold(
+        body:SafeArea(child:Center(child:Column(
+          mainAxisSize:MainAxisSize.min,
+          children:[
+            const Icon(Icons.lock_rounded,color:primaryColor,size:64),
+            const SizedBox(height:16),
+            const Text('Session locked'),
+            const SizedBox(height:16),
+            FilledButton(onPressed:_retryLockedSession,child:const Text('Unlock')),
+            TextButton(onPressed:_exitLockedSession,child:const Text('Exit EduTrack')),
+          ],
+        ))),
+      );
+    }
     if(_restoring){
       return const Scaffold(
         body:SafeArea(child:Center(child:Column(

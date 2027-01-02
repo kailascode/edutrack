@@ -1,0 +1,114 @@
+{
+  "reviewOnly": true,
+  "databaseId": "edutrack_db",
+  "safety": "Additive migration only; no existing rows modified. Do not apply or activate without owner approval. The job and guard tables are server-only, no public permissions.",
+  "tables": [
+    {
+      "tableId": "department_deletion_guard",
+      "name": "Private department-deletion request guard",
+      "rowSecurity": true,
+      "permissions": [],
+      "columns": [
+        {
+          "key": "kind",
+          "type": "enum",
+          "elements": [
+            "request",
+            "gate",
+            "worker"
+          ],
+          "required": true
+        },
+        {
+          "key": "job_id",
+          "type": "varchar",
+          "size": 36,
+          "required": false
+        },
+        {
+          "key": "expires_at",
+          "type": "datetime",
+          "required": false
+        }
+      ],
+      "indexes": [
+        {
+          "key": "guard_kind_expiry",
+          "type": "key",
+          "columns": [
+            "kind",
+            "expires_at"
+          ]
+        }
+      ]
+    },
+    {
+      "tableId": "department_deletion_jobs",
+      "name": "Private department-deletion jobs",
+      "rowSecurity": true,
+      "permissions": [],
+      "columns": [
+        {
+          "key": "owner_id",
+          "type": "varchar",
+          "size": 36,
+          "required": true
+        },
+        {
+          "key": "department_id",
+          "type": "varchar",
+          "size": 36,
+          "required": true
+        },
+        {
+          "key": "preview_token",
+          "type": "varchar",
+          "size": 64,
+          "required": true
+        },
+        {
+          "key": "status",
+          "type": "enum",
+          "elements": [
+            "pending",
+            "running",
+            "retry",
+            "failed",
+            "completed"
+          ],
+          "required": true
+        },
+        {
+          "key": "plan_json",
+          "type": "mediumtext",
+          "required": true
+        },
+        {
+          "key": "progress_json",
+          "type": "text",
+          "required": true
+        }
+      ],
+      "indexes": [
+        {
+          "key": "dept_job_owner",
+          "type": "key",
+          "columns": [
+            "department_id",
+            "owner_id",
+            "status"
+          ]
+        }
+      ]
+    }
+  ],
+  "activationPrerequisites": [
+    "Audit Appwrite project quotas and verify two additive tables and all queried indexes are supported without a paid upgrade. Do not enable billing.",
+    "Verify both guarded API and complaint-expiry deployments are staged and activated while both feature flags remain absent. Configure and verify hard timeout env on both; enable EDUTRACK_DEPARTMENT_DELETE_GUARD_ENABLED=true on both first, then wait at least the entire 90-second verified lease window after both are running guarded code before enabling EDUTRACK_DEPARTMENT_DELETE_ENABLED=true on API only. This drains old pre-guard requests. Do not disable guard during any existing job. Legacy deployments/events and external direct-write automation must not bypass the maintenance gate.",
+    "Verify actual deployed hard execution timeouts on every guarded writer. Set EDUTRACK_DEPARTMENT_GUARD_HARD_TIMEOUT_SECONDS to the longest verified hard timeout, currently 30 on both live functions (after rechecking at deployment); guard lease = hard timeout + 60-second transaction cushion, currently 90 seconds. Default when unset 960 seconds. Never set shorter than any participating writer timeout; if timeout metadata cannot be verified, do not activate.",
+    "Verify row read/write permissions remain server-only, existing API function has required rows and Auth/file scopes, and scheduled complaint-expiry function can access guard table.",
+    "Deploy and test isolated synthetic project with real Appwrite transaction conflict, concurrent admission, full Auth/Storage cascade and retry. A local mock passing is not live verification. Never use actual student/staff rows for testing.",
+    "Do not activate feature until the schema, all writer deployments and mobile status/resume UI are ready. Feature disabled by default; enabling prematurely can block API writes.",
+    "While a confirmed destructive saga is in progress, the service pauses other API mutations. Owner can resume through the app with active admin session. Never manually clear the maintenance gate while a job could be partially complete. Retain audit and job rows; operational private metadata excludes passwords/files content."
+  ]
+}

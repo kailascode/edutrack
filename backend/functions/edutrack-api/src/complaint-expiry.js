@@ -1,3 +1,4 @@
+import { enabled as departmentSagaEnabled, withNormalRequest } from './department-deletion-guard.js';
 import {cleanupOldPhoneJobs} from './phone-push-outbox.js';
 import {cleanupExpiredPhoneDevices} from './phone-push-registry.js';
 import {createServerClients} from './helpers.js';
@@ -23,6 +24,7 @@ export default async ({req,res,error})=>{
   if(!isComplaintCron(req))return res.json({ok:false,error:'Platform cron executions only.'},403);
   try{
     const started=Date.now(),ctx=createServerClients(req);
+    return await withNormalRequest(ctx,async()=>{
     const complaints=await cleanupExpiredComplaints(ctx,cleanupComplaintUploadSessions);
     // Preserve complaint expiry priority and leave a margin before platform timeout.
     const remaining=Math.min(3000,22000-(Date.now()-started));
@@ -31,9 +33,10 @@ export default async ({req,res,error})=>{
     if(remaining>=500){
       const stopAt=Date.now()+remaining;let timer;
       const work=Promise.all([cleanupExpiredPhoneDevices(ctx,{stopAt}).catch(()=>skipped),cleanupOldPhoneJobs(ctx,{stopAt}).catch(()=>skipped)]).then(([devices,jobs])=>({devices,jobs}));
-      phone=await Promise.race([work,new Promise(resolve=>{timer=setTimeout(()=>resolve(phone),remaining);})]).finally(()=>clearTimeout(timer));
+      phone=departmentSagaEnabled()?await work:await Promise.race([work,new Promise(resolve=>{timer=setTimeout(()=>resolve(phone),remaining);})]).finally(()=>clearTimeout(timer));
     }
     return res.json({ok:true,data:{...complaints,phone}});
+    });
   }catch{
     error('Complaint expiry cleanup could not complete; scheduled retry will run.');
     return res.json({ok:false,error:'Cleanup incomplete.'},503);

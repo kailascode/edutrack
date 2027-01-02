@@ -3,20 +3,28 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+enum BiometricRestoreResult { unlocked, cancelled, passwordRequired }
+
 /// Optional local unlock only after a valid server session; never stores passwords.
 class BiometricUnlock {
   static const _channel=MethodChannel('edutrack.biometric_unlock');
   @visibleForTesting static bool? debugAndroidOverride;
   static bool get _android=>debugAndroidOverride??(!kIsWeb&&Platform.isAndroid);
-  static Future<bool> unlockRestore(String account) async {
-    if(!_android)return true;
+  static Future<BiometricRestoreResult> unlockRestore(String account) async {
+    if(!_android)return BiometricRestoreResult.unlocked;
     try {
       final binding=await _channel.invokeMethod<String>('binding');
-      if(binding==null)return true;
-      if(account.isEmpty||binding!=account)return false;
-      return await _channel.invokeMethod<bool>('authenticate')??false;
-    } on MissingPluginException { return true; }
-      catch (_) { return false; }
+      if(binding==null)return BiometricRestoreResult.unlocked;
+      if(account.isEmpty||binding!=account)return BiometricRestoreResult.passwordRequired;
+      // Unlike enrollment, restored-session authentication must distinguish Back
+      // from selecting the password alternative or encountering an auth error.
+      final outcome=await _channel.invokeMethod<String>('authenticateRestore');
+      return switch(outcome){
+        'unlocked' => BiometricRestoreResult.unlocked,
+        'cancelled' => BiometricRestoreResult.cancelled,
+        _ => BiometricRestoreResult.passwordRequired,
+      };
+    } catch (_) { return BiometricRestoreResult.passwordRequired; }
   }
   static Future<void> clear() async {
     if(!_android)return;

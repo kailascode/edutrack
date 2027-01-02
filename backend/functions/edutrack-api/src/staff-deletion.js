@@ -80,7 +80,7 @@ async function verifiedStaff(ctx,caller,id){
  return {row,identity,started,replacement};
 }
 
-async function plan(ctx,caller,id){
+export async function planStaffArchive(ctx,caller,id){
  const result=await verifiedStaff(ctx,caller,id);
  if(result.completed)return result;
  const {tablesDB:db}=ctx,{row}=result;
@@ -106,7 +106,7 @@ async function transactional(db,stage){
 export async function archiveConfirmedStaff(ctx,caller,ids){
  const {tablesDB:db,users}=ctx,targets=[];
  // Full bulk preflight before altering any target. Never remove academic content or storage.
- for(const id of ids)targets.push(await plan(ctx,caller,id));
+ for(const id of ids)targets.push(await planStaffArchive(ctx,caller,id));
  let deletedCount=0;
  for(const target of targets){
   if(target.completed){deletedCount++;continue;}
@@ -117,7 +117,7 @@ export async function archiveConfirmedStaff(ctx,caller,ids){
    await db.updateRow({databaseId:DB_ID,tableId:'staff',rowId:row.$id,data:{account_status:'inactive'}});
    await cleanupPrivateComplaintDrafts(ctx,caller,row.auth_user_id,'staff');
    phase='recheck';
-   const current=await plan(ctx,caller,row.$id);
+   const current=await planStaffArchive(ctx,caller,row.$id);
    if(current.completed||identityHash(current.row)!==identityHash(row))throw conflict('Staff identity changed during removal.');
    // Only the caller's account-specific records are modified: teaching content stays unchanged.
    phase='relationships';
@@ -141,7 +141,7 @@ export async function archiveConfirmedStaff(ctx,caller,ids){
     }
    });
    phase='final_check';
-   const remaining=await plan(ctx,caller,row.$id);
+   const remaining=await planStaffArchive(ctx,caller,row.$id);
    if(remaining.completed||identityHash(remaining.row)!==identityHash(row)||[remaining.selections,remaining.assignments,remaining.hods,remaining.ownCredentials,remaining.notifications,remaining.rates,remaining.pushDevices].some(r=>r.length))
     throw conflict('Staff links changed during removal; retry after concurrent work finishes.');
    phase='auth';

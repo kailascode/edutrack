@@ -33,6 +33,7 @@ class MainActivity : FlutterActivity() {
     private var biometricCancel: CancellationSignal? = null
     private var biometricResult: MethodChannel.Result? = null
     private var biometricVerified = false
+    private var biometricRestoring = false
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -55,6 +56,7 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                     "authenticate" -> authenticateBiometric(result)
+                    "authenticateRestore" -> authenticateBiometric(result, restoring = true)
                     else -> result.notImplemented()
                 }
             }
@@ -175,18 +177,24 @@ class MainActivity : FlutterActivity() {
             ?.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) == BiometricManager.BIOMETRIC_SUCCESS
     }
 
-    private fun authenticateBiometric(result: MethodChannel.Result) {
-        if (!biometricsAvailable() || biometricResult != null) { result.success(false); return }
+    private fun authenticateBiometric(result: MethodChannel.Result, restoring: Boolean = false) {
+        if (!biometricsAvailable() || biometricResult != null) {
+            result.success(if (restoring) "passwordRequired" else false)
+            return
+        }
         biometricVerified = false
+        biometricRestoring = restoring
         biometricResult = result
         val signal = CancellationSignal()
         biometricCancel = signal
-        fun finish(ok: Boolean) {
+        fun finish(outcome: String) {
             val pending = biometricResult ?: return
+            if (pending !== result) return // Ignore stale cancelled prompts.
             biometricResult = null
             biometricCancel = null
-            biometricVerified = ok
-            pending.success(ok)
+            biometricRestoring = false
+            biometricVerified = outcome == "unlocked"
+            pending.success(if (restoring) outcome else biometricVerified)
         }
         if (Build.VERSION.SDK_INT >= 30) {
             try {
@@ -194,13 +202,19 @@ class MainActivity : FlutterActivity() {
                     .setTitle("Unlock EduTrack")
                     .setSubtitle("Verify your enrolled biometric")
                     .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
-                    .setNegativeButton("Use password", mainExecutor) { _, _ -> finish(false) }
+                    .setNegativeButton("Use password", mainExecutor) { _, _ -> finish("passwordRequired") }
                     .build().authenticate(signal, mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
-                        override fun onAuthenticationSucceeded(auth: BiometricPrompt.AuthenticationResult) { finish(true) }
-                        override fun onAuthenticationError(errorCode: Int, errString: CharSequence) { finish(false) }
+                        override fun onAuthenticationSucceeded(auth: BiometricPrompt.AuthenticationResult) { finish("unlocked") }
+                        override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                            // Back and system cancellation preserve the saved session,
+                            // whereas explicit password fallback and errors require login.
+                            val cancelled = errorCode == BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED ||
+                                errorCode == BiometricPrompt.BIOMETRIC_ERROR_CANCELED
+                            finish(if (cancelled) "cancelled" else "passwordRequired")
+                        }
                     })
-            } catch (_: Exception) { finish(false) }
-        } else finish(false)
+            } catch (_: Exception) { finish("passwordRequired") }
+        } else finish("passwordRequired")
     }
 
     private fun getPushToken(result: MethodChannel.Result) {
@@ -227,11 +241,15 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
-        biometricCancel?.cancel()
-        biometricResult?.success(false)
+        val pendingBiometric = biometricResult
+        val pendingCancellation = biometricCancel
+        val restoringBiometric = biometricRestoring
         biometricResult = null
         biometricCancel = null
+        biometricRestoring = false
         biometricVerified = false
+        pendingCancellation?.cancel()
+        pendingBiometric?.success(if (restoringBiometric) "cancelled" else false)
         pushPermissionResult?.error("CANCELLED","Notification registration cancelled",null)
         pushPermissionResult=null
         materialPreviewChannel?.dispose()
