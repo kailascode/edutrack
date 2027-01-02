@@ -8,6 +8,7 @@ import 'notification_actions.dart';
 import 'student_ai_chat.dart';
 import 'material_preview.dart';
 import 'complaint_box.dart';
+import 'biometric_unlock.dart';
 import 'package:file_picker/file_picker.dart';
 
 void main() => runApp(const EduTrackApp());
@@ -114,6 +115,12 @@ class _LoginScreenState extends State<LoginScreen> {
         return;
       }
       final role=actual![0].toUpperCase()+actual.substring(1);
+      if(!await BiometricUnlock.unlockRestore(profile['authUserId']?.toString()??'')){
+        await _clearLoginSession();
+        if(mounted)_loginMessage('Sign in with your password to continue.');
+        return;
+      }
+      if(!mounted)return;
       _openWorkspace(role,id,'');
       openedWorkspace=true;
     }catch(_){if(mounted)await _clearLoginSession();}
@@ -266,6 +273,8 @@ class _LoginScreenState extends State<LoginScreen> {
         enteredPassword = created;
       }
       passwordController.clear();
+      if(mounted) await BiometricUnlock.offer(context,profile['authUserId']?.toString()??'');
+      if(!mounted){await _clearLoginSession();return;}
       _openWorkspace(enteredRole,verifiedId,enteredPassword);
     } catch (error) {
       if (_firstLoginId == null) await _clearLoginSession();
@@ -605,6 +614,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   Map<String,dynamic> _studentSummary = {};
   Map<String,dynamic> _studentAttendance = {};
+  bool _loadingAttendance = false;
+  bool _attendanceLoadFailed = false;
   Map<String,dynamic> _studentAssignments = {};
   List<Map<String,dynamic>> _studentNotices = [], _studentMaterials = [], _studentSubjects = [], _studentNotifications = [];
   final Map<String,Set<String>> _hiddenContent = {}, _selectedPersonal = {};
@@ -622,27 +633,51 @@ class _DashboardScreenState extends State<DashboardScreen> {
   List<Map<String,dynamic>> _attendanceFor(DateTime date) => _rows(_studentAttendance['records']).where((r)=>_value(r,'attendance_date').startsWith(_day(date))).toList();
   void _studentMessage(String message){if(mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(message)));}
   @override
-  void initState() { super.initState(); _studentCurrentPassword=widget.initialPassword; if(isStudent) _loadStudentData(); }
+  void initState() { super.initState(); _studentCurrentPassword=widget.initialPassword; if(isStudent) { _loadStudentData(); _refreshComplaintUnread(); } }
+  int? _complaintUnread;
+  Future<void> _refreshComplaintUnread() async {
+    final count=await fetchComplaintUnreadCount();
+    if(mounted)setState(()=>_complaintUnread=count);
+  }
+  Future<void> _openComplaintBox() async {
+    await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>const ComplaintBoxScreen(role:'student')));
+    if(mounted)await _refreshComplaintUnread();
+  }
   int get _unreadStudentNotifications => _studentNotifications.where((n)=>n['is_read']==false).length;
+  Future<void> _loadAttendance() async {
+    if (_loadingAttendance || !isStudent) return;
+    setState(() { _loadingAttendance = true; _attendanceLoadFailed = false; });
+    try {
+      final result = await EduTrackApi.instance.request('student.attendance.get');
+      if (mounted) setState(() => _studentAttendance = result);
+    } catch (_) {
+      if (mounted) setState(() => _attendanceLoadFailed = true);
+    } finally {
+      if (mounted) setState(() => _loadingAttendance = false);
+    }
+  }
   Future<void> _loadStudentData() async {
-    if(_loadingStudent || !isStudent) return;
+    if (!isStudent) return;
+    // Attendance is independent of assignments, notices and notifications.
+    _loadAttendance();
+    if(_loadingStudent) return;
     _loadingStudent = true;
     try {
       final api=EduTrackApi.instance;
       final responses=await Future.wait([
-        api.request('student.dashboard'),api.request('student.attendance.get'),api.request('student.assignments.list'),
+        api.request('student.dashboard'),api.request('student.assignments.list'),
         api.request('student.notices.list'),api.request('student.materials.list'),api.request('notifications.list',payload:{'includeAttendanceAbsence':true}),
         api.request('student.content.hidden.list').catchError((_) => <String,dynamic>{}),
       ]);
       if(!mounted) return;
-      var notificationRows=_rows(responses[5]['notifications']);
+      var notificationRows=_rows(responses[4]['notifications']);
       if(active=='Notifications')notificationRows=await readVisibleNotifications(notificationRows,includeAttendanceAbsence:true);
       if(!mounted)return;
       setState(() {
         _studentSummary=Map<String,dynamic>.from(responses[0]['summary'] as Map? ?? {});
-        _studentAttendance=responses[1]; _studentAssignments=responses[2];
-        _studentNotices=_rows(responses[3]['notices']); _studentMaterials=_rows(responses[4]['materials']); _studentSubjects=_rows(responses[4]['subjects']);
-        final rawPreferences=responses[6]['hidden'];
+        _studentAssignments=responses[1];
+        _studentNotices=_rows(responses[2]['notices']); _studentMaterials=_rows(responses[3]['materials']); _studentSubjects=_rows(responses[3]['subjects']);
+        final rawPreferences=responses[5]['hidden'];
         _visibilityReady=rawPreferences is List;
         if(_visibilityReady){
           _hiddenContent.clear();
@@ -877,7 +912,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 color: color.withValues(alpha: 0.10),
                 borderRadius: BorderRadius.circular(14),
               ),
-              child: Icon(icon, color: color, size: 25),
+              child:title=='Complaint Box'?Badge.count(count:_complaintUnread??0,isLabelVisible:(_complaintUnread??0)>0,child:Icon(icon,color:color,size:25)):Icon(icon, color: color, size: 25),
             ),
             const SizedBox(height: 10),
             Text(
@@ -971,7 +1006,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
               onTap: () => openPage('Notices'),
             ),
             quickAction('Complaint Box', Icons.feedback_outlined, const Color(0xFF7954A1),
-              onTap:()=>Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>const ComplaintBoxScreen(role:'student')))),
+              onTap:_openComplaintBox),
           ],
         ),
       ],
@@ -1038,263 +1073,186 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  // UPDATED STUDENT ATTENDANCE PAGE
-
+  // STUDENT ATTENDANCE PAGE
   Widget attendancePage() {
     final today = DateTime.now();
+    final date = submittedAttendanceDate ?? today;
+    final records = _attendanceFor(date);
+    final subjects = _rows(_studentAttendance['subjectStats']);
+    final overall = Map<String, dynamic>.from(
+      _studentAttendance['overall'] as Map? ?? {},
+    );
 
-    String formatDate(DateTime date) {
-      return '${date.day.toString().padLeft(2, '0')}/'
-          '${date.month.toString().padLeft(2, '0')}/'
-          '${date.year}';
+    String formatDate(DateTime d) =>
+        '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year}';
+
+    int count(dynamic raw) => int.tryParse(raw?.toString() ?? '') ?? 0;
+
+    Widget percentageCircle(Map<String, dynamic> stats, {bool large = false}) {
+      final total = count(stats['total']);
+      final present = count(stats['present']);
+      final ratio = total > 0 ? (present / total).clamp(0.0, 1.0).toDouble() : 0.0;
+      final label = total > 0 ? '${(ratio * 100).round()}%' : '—';
+      final size = large ? 84.0 : 58.0;
+      return Semantics(
+        label: total > 0 ? 'Attendance $label' : 'No classes marked',
+        child: SizedBox(
+          width: size,
+          height: size,
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              SizedBox.expand(
+                child: CircularProgressIndicator(
+                  value: ratio,
+                  strokeWidth: large ? 7 : 5,
+                  backgroundColor: const Color(0xFFEDF0F6),
+                  color: primaryColor,
+                ),
+              ),
+              Text(label, style: TextStyle(
+                fontSize: large ? 22 : 13,
+                fontWeight: FontWeight.bold, color: textColor,
+              )),
+            ],
+          ),
+        ),
+      );
     }
 
-    Widget statusBadge(String label, Color color) {
+    Widget attendanceCard(Map<String, dynamic> stats, {bool large = false}) {
+      final present = count(stats['present']);
+      final total = count(stats['total']);
+      final name = large ? 'Overall Attendance' : _value(stats, 'subjectName');
+      return Card(
+        margin: const EdgeInsets.only(bottom: 10),
+        color: Colors.white,
+        elevation: 0,
+        shape: RoundedRectangleBorder(
+          side: const BorderSide(color: Color(0xFFEDF0F6)),
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            children: [
+              percentageCircle(stats, large: large),
+              const SizedBox(width: 16),
+              Expanded(child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(name.isEmpty ? 'General' : name, style: const TextStyle(
+                    fontSize: 15, fontWeight: FontWeight.bold, color: textColor,
+                  )),
+                  const SizedBox(height: 5),
+                  Text('$present/$total classes attended', style: const TextStyle(
+                    color: Colors.blueGrey, fontSize: 13,
+                  )),
+                  if (total == 0) const Text('No classes marked yet', style: TextStyle(
+                    color: Colors.blueGrey, fontSize: 12,
+                  )),
+                ],
+              )),
+            ],
+          ),
+        ),
+      );
+    }
+
+    Widget statusBadge(String rawStatus) {
+      final status = rawStatus.trim().toLowerCase();
+      final (label, color) = switch (status) {
+        'present' => ('Present', const Color(0xFF168B55)),
+        'absent' => ('Absent', const Color(0xFFD94343)),
+        'late' => ('Late', Colors.orange.shade800),
+        'excused' => ('Excused', primaryColor),
+        _ => ('Not marked', Colors.blueGrey),
+      };
       return Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(
           color: color.withValues(alpha: 0.10),
           borderRadius: BorderRadius.circular(20),
         ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 7,
-              height: 7,
-              decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-            ),
-            const SizedBox(width: 6),
-            Text(
-              label,
-              style: TextStyle(
-                color: color,
-                fontSize: 11,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-
-    Widget emptyCard({
-      required IconData icon,
-      required String title,
-      required String message,
-    }) {
-      return Container(
-        width: double.infinity,
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 25),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: const Color(0xFFEDF0F6)),
-        ),
-        child: Column(
-          children: [
-            Container(
-              width: 58,
-              height: 58,
-              decoration: BoxDecoration(
-                color: const Color(0xFFEEF1FF),
-                borderRadius: BorderRadius.circular(18),
-              ),
-              child: Icon(icon, color: primaryColor, size: 30),
-            ),
-            const SizedBox(height: 14),
-            Text(
-              title,
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.bold,
-                color: textColor,
-              ),
-            ),
-            const SizedBox(height: 7),
-            Text(
-              message,
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                color: Colors.blueGrey,
-                fontSize: 12,
-                height: 1.5,
-              ),
-            ),
-          ],
-        ),
+        child: Text(label, style: TextStyle(
+          color: color, fontSize: 12, fontWeight: FontWeight.bold,
+        )),
       );
     }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        sectionTitle(
-          'My Attendance',
-          subtitle: 'Track your attendance and class participation',
-        ),
-        const SizedBox(height: 20),
-
-        // TODAY'S ATTENDANCE
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(18),
-          decoration: BoxDecoration(
-            gradient: const LinearGradient(
-              colors: [Color(0xFF3449A5), Color(0xFF6579D5)],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-            ),
-            borderRadius: BorderRadius.circular(20),
+        Row(children: [
+          Expanded(child: sectionTitle(
+            'My Attendance',
+            subtitle: 'Track your class participation',
+          )),
+          IconButton(
+            tooltip: 'Refresh attendance',
+            onPressed: _loadingAttendance ? null : _loadAttendance,
+            icon: const Icon(Icons.refresh, color: primaryColor),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Row(
-                children: [
-                  Icon(Icons.calendar_today, color: Colors.white, size: 19),
-                  SizedBox(width: 9),
-                  Text(
-                    "TODAY'S ATTENDANCE",
-                    style: TextStyle(
-                      color: Colors.white70,
-                      fontSize: 11,
-                      fontWeight: FontWeight.bold,
-                      letterSpacing: 1,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 15),
-              Text(
-                formatDate(today),
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 25,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 9,
-                ),
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.info_outline, color: Colors.white, size: 17),
-                    const SizedBox(width: 8),
-                    Text(
-                      _attendanceFor(today).isEmpty ? 'Attendance not marked yet' : '${_attendanceFor(today).where((r)=>["present","late","excused"].contains(r["attendance_status"])).length}/${_attendanceFor(today).length} classes attended',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
+        ]),
+        const SizedBox(height: 15),
+        if (_loadingAttendance)
+          const Padding(padding: EdgeInsets.only(bottom: 12), child: LinearProgressIndicator()),
+        if (_attendanceLoadFailed)
+          const Padding(
+            padding: EdgeInsets.only(bottom: 12),
+            child: Text('Attendance could not be refreshed. Tap refresh to retry.',
+              style: TextStyle(color: Colors.red)),
           ),
-        ),
-
-        const SizedBox(height: 25),
-
-        // STATUS LEGEND
-        sectionTitle(
-          'Attendance Status',
-          subtitle: 'Understand your daily attendance records',
-        ),
-        const SizedBox(height: 12),
-        Container(
-          padding: const EdgeInsets.all(15),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: const Color(0xFFEDF0F6)),
-          ),
-          child: Wrap(
-            spacing: 12,
-            runSpacing: 12,
-            children: [
-              statusBadge('Present', const Color(0xFF168B55)),
-              statusBadge('Absent', const Color(0xFFD94343)),
-              statusBadge('Not Marked', Colors.blueGrey),
-            ],
-          ),
-        ),
-
-        const SizedBox(height: 25),
-
-        // DATE SEARCH
-        sectionTitle(
-          'Search Attendance',
-          subtitle: 'View your attendance for a particular date',
-        ),
+        if (_studentAttendance.isNotEmpty) ...[
+          attendanceCard(overall, large: true),
+          const SizedBox(height: 14),
+          sectionTitle('Subject-wise Attendance', subtitle: 'Attended / total classes'),
+          const SizedBox(height: 12),
+          if (subjects.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 12),
+              child: Text('No subject attendance records yet.'),
+            )
+          else
+            ...subjects.map((subject) => attendanceCard(subject)),
+        ],
+        const SizedBox(height: 22),
+        sectionTitle('Search Attendance', subtitle: 'View each subject on a specific date'),
         const SizedBox(height: 12),
         InkWell(
           borderRadius: BorderRadius.circular(15),
           onTap: () async {
-            final date = await showDatePicker(
+            final picked = await showDatePicker(
               context: context,
               initialDate: selectedAttendanceDate ?? today,
               firstDate: DateTime(2020),
               lastDate: today,
-              builder: (context, child) {
-                return Theme(
-                  data: Theme.of(context).copyWith(
-                    colorScheme: ColorScheme.fromSeed(seedColor: primaryColor),
-                  ),
-                  child: child!,
-                );
-              },
+              builder: (context, child) => Theme(
+                data: Theme.of(context).copyWith(
+                  colorScheme: ColorScheme.fromSeed(seedColor: primaryColor),
+                ),
+                child: child!,
+              ),
             );
-
-            if (date != null && mounted) {
-              setState(() {
-                selectedAttendanceDate = date;
-                submittedAttendanceDate = null;
-              });
+            if (picked != null && mounted) {
+              setState(() => selectedAttendanceDate = picked);
             }
           },
           child: Container(
+            key: const Key('attendance-date-picker'),
             padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 17),
             decoration: BoxDecoration(
               color: Colors.white,
               borderRadius: BorderRadius.circular(15),
               border: Border.all(color: const Color(0xFFDFE4F0)),
             ),
-            child: Row(
-              children: [
-                const Icon(
-                  Icons.calendar_month_outlined,
-                  color: primaryColor,
-                  size: 23,
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    selectedAttendanceDate == null
-                        ? 'Choose attendance date'
-                        : formatDate(selectedAttendanceDate!),
-                    style: TextStyle(
-                      color: selectedAttendanceDate == null
-                          ? Colors.blueGrey
-                          : textColor,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-                const Icon(Icons.keyboard_arrow_down, color: Colors.blueGrey),
-              ],
-            ),
+            child: Row(children: [
+              const Icon(Icons.calendar_month_outlined, color: primaryColor),
+              const SizedBox(width: 12),
+              Expanded(child: Text(formatDate(selectedAttendanceDate ?? today),
+                style: const TextStyle(fontWeight: FontWeight.w600, color: textColor))),
+              const Icon(Icons.keyboard_arrow_down, color: Colors.blueGrey),
+            ]),
           ),
         ),
         const SizedBox(height: 12),
@@ -1302,116 +1260,34 @@ class _DashboardScreenState extends State<DashboardScreen> {
           width: double.infinity,
           height: 49,
           child: FilledButton.icon(
-            onPressed: selectedAttendanceDate == null
-                ? null
-                : () {
-                    setState(() {
-                      submittedAttendanceDate = selectedAttendanceDate;
-                    });
-                    _loadStudentData();
-                  },
+            key: const Key('attendance-date-search'),
+            onPressed: () {
+              setState(() => submittedAttendanceDate = selectedAttendanceDate ?? today);
+              _loadAttendance();
+            },
             icon: const Icon(Icons.search),
-            label: const Text(
-              'Search Attendance',
-              style: TextStyle(fontWeight: FontWeight.bold),
-            ),
+            label: const Text('Search Attendance'),
           ),
         ),
-
-        if (submittedAttendanceDate != null) ...[
-          const SizedBox(height: 22),
-          sectionTitle(
-            'Attendance Results',
-            subtitle: 'Attendance for ${formatDate(submittedAttendanceDate!)}',
-          ),
-          const SizedBox(height: 12),
-          if (_attendanceFor(submittedAttendanceDate!).isNotEmpty)
-            ..._attendanceFor(submittedAttendanceDate!).map((r)=>Card(color:Colors.white,child:ListTile(title:Text(_value(r,'subjectName')),trailing:statusBadge(_value(r,'attendance_status'),r['attendance_status']=='absent'?Colors.red:Colors.green))))
-          else emptyCard(
-            icon: Icons.event_busy_outlined,
-            title: 'No Attendance Records',
-            message:
-                'There are no attendance records available for this date. '
-                'Once Staff marks your attendance, your daily subject-wise '
-                'status will appear here.',
-          ),
-        ],
-
-        const SizedBox(height: 27),
-
-        // SUBJECT-WISE OVERVIEW
-        sectionTitle(
-          'Overall Subject-wise Attendance',
-          subtitle: 'Your attendance throughout the semester',
-        ),
+        const SizedBox(height: 22),
+        sectionTitle('Attendance Results', subtitle: formatDate(date)),
         const SizedBox(height: 12),
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(17),
-          decoration: BoxDecoration(
+        if (records.isNotEmpty)
+          ...records.map((record) => Card(
             color: Colors.white,
-            borderRadius: BorderRadius.circular(17),
-            border: Border.all(color: const Color(0xFFEDF0F6)),
+            elevation: 0,
+            child: ListTile(
+              title: Text(_value(record, 'subjectName').isEmpty
+                ? 'General' : _value(record, 'subjectName')),
+              trailing: statusBadge(_value(record, 'attendance_status')),
+            ),
+          ))
+        else if (!_loadingAttendance && !_attendanceLoadFailed)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 14),
+            child: Text('No attendance records for this date yet.'),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Row(
-                children: [
-                  Icon(Icons.analytics_outlined, color: primaryColor, size: 23),
-                  SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      'Attendance Summary',
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.bold,
-                        color: textColor,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 17),
-              if (_rows(_studentAttendance['subjectStats']).isNotEmpty)
-                ..._rows(_studentAttendance['subjectStats']).map((r)=>ListTile(leading:const Icon(Icons.analytics_outlined,color:primaryColor),title:Text(_value(r,'subjectName')),subtitle:Text('${r['present']}/${r['total']} classes'),trailing:Text('${r['percentage']}%')))
-              else emptyCard(
-                icon: Icons.bar_chart_rounded,
-                title: 'No Subject Records Yet',
-                message:
-                    'Your subject-wise attendance percentage, '
-                    'classes attended and total classes will appear '
-                    'here after attendance records are connected.',
-              ),
-            ],
-          ),
-        ),
-
         const SizedBox(height: 20),
-
-        // INFORMATION
-        Container(
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: const Color(0xFFEEF1FF),
-            borderRadius: BorderRadius.circular(14),
-          ),
-          child: const Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Icon(Icons.info_outline, color: primaryColor, size: 20),
-              SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  'Attendance information will be updated when your '
-                  'Staff members mark attendance and the attendance '
-                  'database is connected.',
-                  style: TextStyle(color: textColor, fontSize: 12, height: 1.5),
-                ),
-              ),
-            ],
-          ),
-        ),
       ],
     );
   }

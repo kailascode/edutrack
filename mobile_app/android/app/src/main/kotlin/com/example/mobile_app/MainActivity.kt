@@ -1,6 +1,9 @@
 package com.example.mobile_app
 
 import android.Manifest
+import android.hardware.biometrics.BiometricManager
+import android.hardware.biometrics.BiometricPrompt
+import android.os.CancellationSignal
 import android.content.pm.PackageManager
 import android.app.NotificationManager
 import com.google.firebase.FirebaseApp
@@ -27,10 +30,34 @@ class MainActivity : FlutterActivity() {
     private var pushPermissionResult: MethodChannel.Result? = null
     private var fcmTokenRequested = false
     private val pushPermissionCode = 7321
+    private var biometricCancel: CancellationSignal? = null
+    private var biometricResult: MethodChannel.Result? = null
+    private var biometricVerified = false
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         materialPreviewChannel = MaterialPreviewChannel(this, flutterEngine.dartExecutor.binaryMessenger)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "edutrack.biometric_unlock")
+            .setMethodCallHandler { call, result ->
+                val prefs = getSharedPreferences("edutrack_biometric", MODE_PRIVATE)
+                when (call.method) {
+                    "binding" -> result.success(prefs.getString("account", null))
+                    "available" -> result.success(biometricsAvailable())
+                    "clear" -> { biometricVerified = false; prefs.edit().clear().commit(); result.success(null) }
+                    "bind" -> {
+                        val account = call.argument<String>("account")
+                        if (!biometricVerified || account.isNullOrBlank() || account.length > 36) {
+                            result.error("NOT_AUTHENTICATED", "Verify biometrics first", null)
+                        } else {
+                            biometricVerified = false
+                            if (prefs.edit().putString("account", account).commit()) result.success(null)
+                            else result.error("SAVE_FAILED", "Could not save biometric preference", null)
+                        }
+                    }
+                    "authenticate" -> authenticateBiometric(result)
+                    else -> result.notImplemented()
+                }
+            }
         // No account credentials or FCM tokens are persisted here, only a local binding.
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "edutrack.phone_push")
             .setMethodCallHandler { call, result ->
@@ -142,6 +169,40 @@ class MainActivity : FlutterActivity() {
             }
     }
 
+    private fun biometricsAvailable(): Boolean {
+        if (Build.VERSION.SDK_INT < 30) return false
+        return getSystemService(BiometricManager::class.java)
+            ?.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) == BiometricManager.BIOMETRIC_SUCCESS
+    }
+
+    private fun authenticateBiometric(result: MethodChannel.Result) {
+        if (!biometricsAvailable() || biometricResult != null) { result.success(false); return }
+        biometricVerified = false
+        biometricResult = result
+        val signal = CancellationSignal()
+        biometricCancel = signal
+        fun finish(ok: Boolean) {
+            val pending = biometricResult ?: return
+            biometricResult = null
+            biometricCancel = null
+            biometricVerified = ok
+            pending.success(ok)
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                BiometricPrompt.Builder(this)
+                    .setTitle("Unlock EduTrack")
+                    .setSubtitle("Verify your enrolled biometric")
+                    .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+                    .setNegativeButton("Use password", mainExecutor) { _, _ -> finish(false) }
+                    .build().authenticate(signal, mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
+                        override fun onAuthenticationSucceeded(auth: BiometricPrompt.AuthenticationResult) { finish(true) }
+                        override fun onAuthenticationError(errorCode: Int, errString: CharSequence) { finish(false) }
+                    })
+            } catch (_: Exception) { finish(false) }
+        } else finish(false)
+    }
+
     private fun getPushToken(result: MethodChannel.Result) {
         val manager=getSystemService(NotificationManager::class.java)
         if(manager==null||!manager.areNotificationsEnabled()){
@@ -166,6 +227,11 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        biometricCancel?.cancel()
+        biometricResult?.success(false)
+        biometricResult = null
+        biometricCancel = null
+        biometricVerified = false
         pushPermissionResult?.error("CANCELLED","Notification registration cancelled",null)
         pushPermissionResult=null
         materialPreviewChannel?.dispose()

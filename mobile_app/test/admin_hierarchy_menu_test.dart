@@ -12,6 +12,7 @@ void main(){
     Map<String,dynamic>? batch;
     Map<String,dynamic>? section;
     final calls=<String>[];
+    bool blockDepartment=false;
     EduTrackApi.debugRequestOverride=(action,payload)async{
       switch(action){
         case 'admin.departments.list':return {'departments':[department]};
@@ -23,6 +24,7 @@ void main(){
           department['department_name']='Computer Engineering';calls.add(action);return {};
         case 'admin.departments.remove':
           expect(payload,{'departmentId':'d1','confirm':true,'confirmPassword':'mock-only'});
+          if(blockDepartment)throw const EduTrackRequestException('REQUEST_FAILED','Department has students or staff. Remove only an unused department.');
           department['is_active']=false;calls.add(action);return {'removed':true};
         case 'admin.batches.list':return {'batches':batch==null?[]:[batch]};
         case 'admin.batches.save':
@@ -46,7 +48,7 @@ void main(){
     };
     Future<void> tap(Finder finder) async {await tester.ensureVisible(finder);await tester.tap(finder);await tester.pumpAndSettle();}
     Finder dialogField(int index)=>find.descendant(of:find.byType(AlertDialog),matching:find.byType(TextField)).at(index);
-    Future<void> password()async{await tester.enterText(dialogField(0),'mock-only');await tap(find.widgetWithText(FilledButton,'Confirm'));}
+    Future<void> password()async{await tester.enterText(dialogField(0),'mock-only');if(find.widgetWithText(TextField,'Confirm password').evaluate().isNotEmpty)await tester.enterText(dialogField(1),'mock-only');await tap(find.widgetWithText(FilledButton,'Confirm'));}
     await tester.pumpWidget(MaterialApp(home:AdminWorkspaceScreen(adminId:'mock',initialPassword:'mock-only',onLogout:(){})));
     await tester.pumpAndSettle();
     await tap(find.text('Departments'));
@@ -77,6 +79,21 @@ void main(){
     await tap(find.text('Delete Batch'));await password();
     expect(find.text('2024-2029'),findsNothing);
     await tap(find.byIcon(Icons.arrow_back));
+    await tap(find.byKey(const ValueKey('department-delete-CSE')));
+    await tap(find.text('Delete Department'));
+    expect(find.byType(TextField),findsNWidgets(2));
+    expect(tester.widget<TextField>(dialogField(0)).obscureText,isTrue);
+    expect(tester.widget<TextField>(dialogField(1)).obscureText,isTrue);
+    await tester.enterText(dialogField(0),'mock-only');await tester.enterText(dialogField(1),'mismatch');
+    await tap(find.widgetWithText(FilledButton,'Confirm'));
+    expect(find.text('Passwords do not match.'),findsOneWidget);
+    expect(calls, isNot(contains('admin.departments.remove')));
+    blockDepartment=true;await password();
+    expect(find.text('CSE'),findsOneWidget);
+    expect(find.textContaining('Department CSE not deleted'),findsOneWidget);
+    expect(find.textContaining('Remove or reassign linked students and staff'),findsOneWidget);
+    await tap(find.text('OK'));
+    blockDepartment=false;
     await tap(find.byKey(const ValueKey('department-delete-CSE')));
     await tap(find.text('Delete Department'));await password();
     expect(find.text('CSE'),findsNothing);

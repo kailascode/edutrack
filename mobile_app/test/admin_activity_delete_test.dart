@@ -14,7 +14,10 @@ void main(){
     await tester.pumpAndSettle();
   }
   Future<void> password(WidgetTester tester,String value) async {
-    await tester.enterText(find.descendant(of:find.byType(AlertDialog),matching:find.byType(TextField)),value);
+    final fields=find.descendant(of:find.byType(AlertDialog),matching:find.byType(TextField));
+    expect(fields,findsNWidgets(2));
+    await tester.enterText(fields.at(0),value);
+    await tester.enterText(fields.at(1),value);
     await tester.tap(find.widgetWithText(FilledButton,'Confirm'));
     await tester.pumpAndSettle();
   }

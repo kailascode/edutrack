@@ -205,7 +205,19 @@ void main() {
         }
       };
       tester.view.physicalSize=const Size(430,1000);tester.view.devicePixelRatio=1;addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);
-      Future<void> tap(Finder f)async{await tester.ensureVisible(f);await tester.tap(f);await tester.pumpAndSettle();}
+      Future<void> tap(Finder f) async {
+        await tester.ensureVisible(f);
+        // The real background Excel isolate is not controlled by the fake test clock.
+        await tester.runAsync(() async {
+          await tester.tap(f);
+          await tester.pump();
+          for (var n=0; n<100 && picker.calls>0 && imported==null && find.text('Excel Import Preview').evaluate().isEmpty; n++) {
+            await Future<void>.delayed(const Duration(milliseconds: 25));
+            await tester.pump();
+          }
+        });
+        await tester.pumpAndSettle();
+      }
       await tester.pumpWidget(MaterialApp(home:AdminWorkspaceScreen(adminId:'fixture',initialPassword:'not-live',onLogout:(){})));
       await tester.pumpAndSettle();
       if(local){

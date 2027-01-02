@@ -8,6 +8,7 @@ import 'edutrack_api.dart';
 import 'notification_actions.dart';
 import 'complaint_box.dart';
 import 'material_viewers.dart';
+import 'material_preview.dart';
 
 const Color staffBlue = Color(0xFF3449A5);
 const Color staffBg = Color(0xFFF5F7FC);
@@ -45,6 +46,15 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
   final List<_Material> _materials = [];
   final List<_AttendanceRecord> _attendance = [];
   final List<_StaffNotification> _notifications = [];
+  int? _complaintUnread;
+  Future<void> _refreshComplaintUnread() async {
+    final count=await fetchComplaintUnreadCount();
+    if(mounted)setState(()=>_complaintUnread=count);
+  }
+  Future<void> _openComplaintBox() async {
+    await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>const ComplaintBoxScreen(role:'staff')));
+    if(mounted)await _refreshComplaintUnread();
+  }
   int get _unreadNotifications => _notifications.where((n)=>!n.isRead).length;
 
   @override
@@ -53,6 +63,7 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
     _currentPassword = widget.initialPassword;
     _loadStaffData();
     _reloadNotifications();
+    _refreshComplaintUnread();
   }
 
   Future<void> _reloadNotifications() {
@@ -372,7 +383,7 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
                 ),
               ),
             ),
-            _homeTile('Complaint Box','View and post campus complaints',Icons.feedback_outlined,const Color(0xFFF2EAFE),()=>Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>const ComplaintBoxScreen(role:'staff')))),
+            _homeTile('Complaint Box','View and post campus complaints',Icons.feedback_outlined,const Color(0xFFF2EAFE),_openComplaintBox),
           ],
         ),
       ],
@@ -472,7 +483,7 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
                   color: color,
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: title=='Notifications' ? Badge.count(count:_unreadNotifications,isLabelVisible:_unreadNotifications>0,child:Icon(icon,color:staffBlue,size:25)) : Icon(icon, color: staffBlue, size: 25),
+                child: title=='Notifications' ? Badge.count(count:_unreadNotifications,isLabelVisible:_unreadNotifications>0,child:Icon(icon,color:staffBlue,size:25)) : title=='Complaint Box' ? Badge.count(count:_complaintUnread??0,isLabelVisible:(_complaintUnread??0)>0,child:Icon(icon,color:staffBlue,size:25)) : Icon(icon, color: staffBlue, size: 25),
               ),
               const SizedBox(height: 12),
               Text(
@@ -1375,7 +1386,7 @@ class _AttendancePageState extends State<_AttendancePage> {
               title: const Text('Attendance date'),
               subtitle: Text(widget.date(_selectedDate)),
               trailing: const Icon(Icons.edit_calendar),
-              onTap: _pickDate,
+              onTap: _loadingAttendance || _choosingSubject ? null : _pickDate,
             ),
           ),
           const SizedBox(height:10),
@@ -1458,14 +1469,14 @@ class _AttendancePageState extends State<_AttendancePage> {
             SizedBox(
               width: double.infinity,
               child: FilledButton.icon(
-                onPressed: _marked.length != currentClass.students.length
+                onPressed: _loadingAttendance || _choosingSubject || _selectedSubject == null ? null : _marked.length != currentClass.students.length
                     ? () => _showMessage(
                         context,
                         'Mark attendance for every student first.',
                       )
                     : _saveAttendance,
                 icon: const Icon(Icons.save_outlined),
-                label: const Text('Save Attendance'),
+                label: Text(_loadingAttendance ? 'Please wait...' : 'Save Attendance'),
                 style: FilledButton.styleFrom(backgroundColor: staffBlue),
               ),
             ),
@@ -1590,7 +1601,7 @@ class _AttendancePageState extends State<_AttendancePage> {
       width: 42,
       height: 38,
       child: OutlinedButton(
-        onPressed: onTap,
+        onPressed: _loadingAttendance || _choosingSubject || _selectedSubject == null ? null : onTap,
         style: OutlinedButton.styleFrom(
           padding: EdgeInsets.zero,
           backgroundColor: selected ? color : Colors.white,
@@ -1617,18 +1628,24 @@ class _AttendancePageState extends State<_AttendancePage> {
 
   Future<void> _saveAttendance() async {
     final subject = _selectedSubject;
-    if (_loadingAttendance || subject == null) { _showMessage(context,'Select a subject and wait for attendance to load.'); return; }
+    if (_loadingAttendance || _choosingSubject || subject == null) { _showMessage(context,'Select a subject and wait for attendance to load.'); return; }
     try {
       final cls = _classFor(widget.classes,_selectedClass);
       if (cls.students.isEmpty || cls.students.any((s)=>!_marked.containsKey(s.rollNumber))) { _showMessage(context,'Mark attendance for each active student.'); return; }
       setState(()=>_loadingAttendance=true);
-      await EduTrackApi.instance.request('staff.attendance.save',payload:{
+      final entries = cls.students.map((s)=>{'studentId':s.id,'status':_marked[s.rollNumber]==true?'present':'absent'}).toList();
+      final result = await EduTrackApi.instance.request('staff.attendance.save',payload:{
         'classId':cls.id,'subjectId':subject,'date':_dayValue(_selectedDate),
-        'entries':cls.students.map((s)=>{'studentId':s.id,'status':_marked[s.rollNumber]==true?'present':'absent'}).toList(),
+        'entries':entries,
       });
       if(!mounted) return;
+      final saved = {for(final row in _maps(result['records'])) _str(row,'student_id'): _str(row,'attendance_status')};
+      if (result['savedCount'] != entries.length || entries.any((entry)=>saved[entry['studentId']] != entry['status'])) {
+        _showMessage(context,'Attendance could not be verified. Reload this class and date before retrying.');
+        return;
+      }
       widget.onChanged();
-      _showMessage(context,'Attendance saved for class $_selectedClass.');
+      _showMessage(context,'Attendance saved: ${entries.where((entry)=>entry["status"]=="present").length} present, ${entries.where((entry)=>entry["status"]=="absent").length} absent.');
     } catch(e) { if(mounted) _showMessage(context,'Attendance not saved: $e'); }
     finally { if(mounted) setState(()=>_loadingAttendance=false); }
   }
@@ -1858,6 +1875,20 @@ class _MaterialsPageState extends State<_MaterialsPage> {
                       _attachmentList(item.attachments),
                       if (!_selectionMode)
                         Wrap(children: [
+                          if(item.attachments.whereType<_RemoteFile>().isNotEmpty)
+                            TextButton.icon(
+                              icon:const Icon(Icons.preview_outlined),
+                              label:const Text('Preview file'),
+                              onPressed:_mutating?null:()async {
+                                final files=item.attachments.whereType<_RemoteFile>().toList();
+                                final _RemoteFile? selected=files.length==1?files.first:await showDialog<_RemoteFile>(
+                                  context:context,builder:(ctx)=>SimpleDialog(title:const Text('Choose file to view'),children:[
+                                    for(final file in files)SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,file),child:Text(file.name)),
+                                  ]));
+                                if(selected==null||!context.mounted)return;
+                                await Navigator.of(context,rootNavigator:true).push(MaterialPageRoute<void>(builder:(_)=>MaterialPreviewPage(attachmentId:selected.attachmentId,fileName:selected.name,recordMaterialOpen:false)));
+                              },
+                            ),
                           IconButton(tooltip:'Edit Material Name',icon:const Icon(Icons.edit_outlined,color:staffBlue),onPressed:_mutating?null:()=>_renameItem(item)),
                           IconButton(tooltip:'Delete Material',icon:const Icon(Icons.delete_outline,color:Colors.redAccent),onPressed:_mutating?null:()=>_deleteItems([item])),
                         ]),

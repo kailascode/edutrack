@@ -40,13 +40,23 @@ class _Attachment {
     return _Attachment(id,name,mime is String?mime:'application/octet-stream',size.toInt());
   }
 }
+int? parseComplaintCount(dynamic value) => value is int && value >= 0 ? value : null;
+
+Future<int?> fetchComplaintUnreadCount() async {
+  try {
+    final result=await EduTrackApi.instance.request('complaints.unread.count');
+    return parseComplaintCount(result['unreadCount']);
+  } catch (_) { return null; }
+}
+
 class _Complaint {
   final String id,body,authorRole,createdAt,status;
   final DateTime? expiresAt;
   final bool isMine,canDelete;
   final int expectedAttachments;
+  final int? viewCount;
   final List<_Attachment> attachments;
-  const _Complaint({required this.id,required this.body,required this.authorRole,required this.createdAt,required this.status,required this.isMine,required this.canDelete,required this.expectedAttachments,required this.attachments,this.expiresAt});
+  const _Complaint({required this.id,required this.body,required this.authorRole,required this.createdAt,required this.status,required this.isMine,required this.canDelete,required this.expectedAttachments,required this.attachments,this.expiresAt,this.viewCount});
   bool get isDraft=>status=='draft';
   bool get isDeleting=>status=='deleting';
   factory _Complaint.fromJson(Map raw){
@@ -55,7 +65,7 @@ class _Complaint {
     final attachments=(raw['attachments'] as List? ?? const []).map((row)=>_Attachment.fromJson(row as Map)).toList();
     final expected=raw['expectedAttachments']??attachments.length;
     if(expected is! int||expected<0||expected>5||attachments.length>expected)throw const FormatException('Invalid complaint attachments.');
-    return _Complaint(id:id,body:body,authorRole:role as String,createdAt:raw['createdAt']?.toString()??'',status:status as String,isMine:raw['isMine']==true,canDelete:raw['canDelete']==true,expectedAttachments:expected,attachments:attachments,expiresAt:DateTime.tryParse(raw['expiresAt']?.toString()??''));
+    return _Complaint(id:id,body:body,authorRole:role as String,createdAt:raw['createdAt']?.toString()??'',status:status as String,isMine:raw['isMine']==true,canDelete:raw['canDelete']==true,expectedAttachments:expected,attachments:attachments,expiresAt:DateTime.tryParse(raw['expiresAt']?.toString()??''),viewCount:parseComplaintCount(raw['viewCount']));
   }
   String get roleLabel=>authorRole=='staff'?'Staff':'Student';
   String get expiryLabel=>expiresAt==null?'':_campusDateLabel(expiresAt!.toUtc().add(const Duration(hours:5,minutes:30)));
@@ -107,6 +117,7 @@ class _ComplaintBoxScreenState extends State<ComplaintBoxScreen>{
   final _selected=<String>{};
   List<_Complaint> get _eligible=>_complaints.where((row)=>row.isMine&&row.canDelete).toList();
   String? _error,_nextCursor,_progressLabel;
+  int? _unreadCount;
   double? _progress;
   int _generation=0;
   bool get _canPost=>['staff','student'].contains(widget.role.toLowerCase());
@@ -123,7 +134,7 @@ class _ComplaintBoxScreenState extends State<ComplaintBoxScreen>{
       final drafts=(response['drafts'] as List? ?? const []).map((row)=>_Complaint.fromJson(row as Map)).where((row)=>(row.isDraft||row.isDeleting)&&row.isMine).toList();
       if(!mounted||generation!=_generation)return;
       setState((){
-        if(!more){_complaints.clear();_drafts..clear()..addAll(drafts);_selected.clear();_selecting=false;}
+        if(!more){_complaints.clear();_drafts..clear()..addAll(drafts);_selected.clear();_selecting=false;_unreadCount=parseComplaintCount(response['unreadCount']);}
         final existing=_complaints.map((row)=>row.id).toSet();
         _complaints.addAll(rows.where((row)=>existing.add(row.id)));
         final next=response['nextCursor'];
@@ -153,7 +164,7 @@ class _ComplaintBoxScreenState extends State<ComplaintBoxScreen>{
   Future<void> _open(_Complaint row) async {
     if(_busy)return;
     final changed=await Navigator.of(context).push<bool>(MaterialPageRoute(builder:(_)=>_ComplaintDetail(complaint:row,canPost:_canPost)));
-    if(mounted&&changed==true)await _reload();
+    if(mounted&&(changed==true||row.status=='published'))await _reload();
   }
   void _toggle(_Complaint row){
     if(_busy||!_selecting||!row.isMine||!row.canDelete||row.status!='published')return;
@@ -197,7 +208,10 @@ class _ComplaintBoxScreenState extends State<ComplaintBoxScreen>{
       :CircleAvatar(child:Icon(row.isDeleting?Icons.delete_outline:row.isDraft?Icons.edit_note:Icons.feedback_outlined)),
     title:Text(row.body,maxLines:2,overflow:TextOverflow.ellipsis),
     subtitle:Text([if(row.isDeleting)'Deletion pending',if(row.isDraft)'Private draft',row.roleLabel,if(row.dateLabel.isNotEmpty)row.dateLabel,if(row.expiryLabel.isNotEmpty)'Expires ${row.expiryLabel}',if(row.attachments.isNotEmpty)'${row.attachments.length} attachment(s)'].join(' • ')),
-    trailing:_selecting&&row.status=='published'?null:const Icon(Icons.chevron_right),
+    trailing:_selecting&&row.status=='published'?null:Row(mainAxisSize:MainAxisSize.min,children:[
+      if(row.status=='published'&&row.viewCount!=null)...[const Icon(Icons.visibility_outlined,size:17),const SizedBox(width:3),Text('${row.viewCount}'),const SizedBox(width:8)],
+      const Icon(Icons.chevron_right),
+    ]),
     onTap:_busy?null:_selecting&&row.status=='published'?(row.isMine&&row.canDelete?()=>_toggle(row):null):()=>_open(row),
   ));
   @override Widget build(BuildContext context)=>PopScope(
@@ -224,7 +238,7 @@ class _ComplaintBoxScreenState extends State<ComplaintBoxScreen>{
         physics:const AlwaysScrollableScrollPhysics(),
         padding:EdgeInsets.fromLTRB(16,16,16,_canPost?88:16),
         children:[
-          const Text('Campus feed',style:TextStyle(fontWeight:FontWeight.bold,fontSize:20)),
+          Row(children:[const Text('Campus feed',style:TextStyle(fontWeight:FontWeight.bold,fontSize:20)),if(_canPost&&_unreadCount!=null&&_unreadCount!>0)...[const SizedBox(width:8),Chip(label:Text('$_unreadCount unread'))]]),
           const SizedBox(height:3),
           const Text('Role-only complaints',style:TextStyle(color:Colors.blueGrey,fontSize:13)),
           const SizedBox(height:12),
@@ -321,6 +335,20 @@ class _ComplaintDetail extends StatefulWidget{
   @override State<_ComplaintDetail>createState()=>_ComplaintDetailState();
 }
 class _ComplaintDetailState extends State<_ComplaintDetail>{
+  int? _viewCount;
+  @override void initState() {
+    super.initState();
+    _viewCount=widget.complaint.viewCount;
+    if(widget.complaint.status=='published') {
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if(!mounted)return;
+        try {
+          final response=await EduTrackApi.instance.request('complaints.open',payload:{'id':widget.complaint.id});
+          if(mounted&&response['id']==widget.complaint.id)setState(()=>_viewCount=parseComplaintCount(response['viewCount']));
+        } catch (_) { if(mounted)setState(()=>_viewCount=null); }
+      });
+    }
+  }
   bool _busy=false;
   String? _label,_error;
   double? _progress;
@@ -376,7 +404,7 @@ class _ComplaintDetailState extends State<_ComplaintDetail>{
   @override Widget build(BuildContext context){
     final row=widget.complaint;
     return PopScope(canPop:!_busy,child:Scaffold(
-      appBar:AppBar(title:const Text('Complaint details')),
+      appBar:AppBar(title:const Text('Complaint details'),actions:[if(_viewCount!=null)Padding(padding:const EdgeInsets.only(right:16),child:Row(children:[const Icon(Icons.visibility_outlined,size:18),const SizedBox(width:4),Text('$_viewCount')]))]),
       body:SafeArea(child:ListView(padding:const EdgeInsets.all(16),children:[
         Row(children:[const Icon(Icons.person_outline),const SizedBox(width:8),Text(row.roleLabel,style:const TextStyle(fontWeight:FontWeight.bold,fontSize:17)),const Spacer(),Text(row.dateLabel)]),
         if(row.expiryLabel.isNotEmpty)Text('Expires ${row.expiryLabel} (IST)'),

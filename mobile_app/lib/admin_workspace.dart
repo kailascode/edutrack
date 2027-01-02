@@ -157,8 +157,9 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
     if (id == null) throw Exception('Select an existing department.');
     return id;
   }
-  Future<bool> _loadDirectory() async {
-    if (_directoryLoading) return false;
+  Future<bool>? _directoryLoad;
+  Future<bool> _loadDirectory() => _directoryLoad ??= _performDirectoryLoad();
+  Future<bool> _performDirectoryLoad() async {
     _directoryLoading = true;
     try {
       final api = EduTrackApi.instance;
@@ -209,14 +210,13 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
     } catch (error) {
       if (mounted) { setState(() => _directoryReady = false); _message('Could not load database records: $error'); }
       return false;
-    } finally { _directoryLoading = false; }
+    } finally { _directoryLoading = false; _directoryLoad = null; }
   }
   Future<bool> _readyDirectory() async {
     if (_directoryReady) return true;
-    if (_directoryLoading) { _message('Database records are loading. Please try again.'); return false; }
     return _loadDirectory();
   }
-  Future<void> _saveDirectory(Future<void> Function() save, String success,{String Function()? successMessage}) async {
+  Future<void> _saveDirectory(Future<void> Function() save, String success,{String Function()? successMessage,String failurePrefix='Database save not completed',Future<void> Function(String)? onFailure}) async {
     if (_savingDirectory) { _message('A database save is already in progress.'); return; }
     _savingDirectory = true;
     try {
@@ -231,7 +231,11 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
       }
       final message=successMessage?.call()??success;
       _message(refreshed ? message : message+' Could not refresh; reopen Admin to sync.');
-    } catch (error) { _message('Database save not completed: $error'); }
+    } catch (error) {
+      final detail=error is EduTrackRequestException?error.message:error.toString();
+      if(onFailure!=null && mounted){await onFailure(detail);}
+      else{_message('$failurePrefix: $detail');}
+    }
     finally { _savingDirectory = false; }
   }
 
@@ -292,20 +296,32 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
 
   Future<bool> _confirmPassword(String action,{String? warning,String? failureMessage}) async {
     final c = TextEditingController();
-    final route = DialogRoute<bool>(context: context, builder: (ctx) => AlertDialog(
+    final confirmation = TextEditingController();
+    final needsConfirmation = action.startsWith('delete ') || action.startsWith('remove ');
+    String? validation;
+    final route = DialogRoute<bool>(context: context, builder: (ctx) => StatefulBuilder(builder:(ctx,setDialog)=>AlertDialog(
       title: Text('Confirm $action'),
-      content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+      content: SingleChildScrollView(child:Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
         if(warning!=null)...[Text(warning),const SizedBox(height:12)],
         Text('Enter the current Admin password to $action.'), const SizedBox(height: 12),
-        TextField(controller: c, obscureText: true, autofocus: true, decoration: const InputDecoration(labelText: 'Admin password')),
-      ]),
+        TextField(controller: c, obscureText: true, autofocus: true, enableSuggestions:false, autocorrect:false, decoration: const InputDecoration(labelText: 'Admin password')),
+        if(needsConfirmation)...[
+          const SizedBox(height:12),
+          TextField(controller:confirmation,obscureText:true,enableSuggestions:false,autocorrect:false,decoration:const InputDecoration(labelText:'Confirm password')),
+        ],
+        if(validation!=null) Padding(padding:const EdgeInsets.only(top:8),child:Text(validation!,style:TextStyle(color:Theme.of(ctx).colorScheme.error))),
+      ])),
       actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-        FilledButton(onPressed: () => Navigator.pop(ctx, widget.initialPassword.isEmpty ? c.text.isNotEmpty : c.text == _password), child: const Text('Confirm'))],
-    ));
+        FilledButton(onPressed: () {
+          if(c.text.isEmpty){setDialog(()=>validation='Enter the current Admin password.');return;}
+          if(needsConfirmation && c.text!=confirmation.text){setDialog(()=>validation='Passwords do not match.');return;}
+          Navigator.pop(ctx, widget.initialPassword.isEmpty || c.text == _password);
+        }, child: const Text('Confirm'))],
+    )));
     final ok = await Navigator.of(context).push(route);
     await route.completed;
     if(ok==true&&widget.initialPassword.isEmpty)_password=c.text; // freshly entered, memory only; server re-verifies on mutation
-    c.clear();c.dispose();
+    c.clear();c.dispose();confirmation.clear();confirmation.dispose();
     if (ok == false) _message(failureMessage??'Incorrect password. Nothing was deleted.');
     return ok == true;
   }
@@ -415,7 +431,7 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
     if(row==null)return;
     final approved=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
       title:const Text('Delete unused department?'),
-      content:Text('Delete '+department+'? A department with classes, batches, staff, students or academic records cannot be deleted.'),
+      content:Text('Delete '+department+'? Only an unused department can be removed. If it has linked classes, batches, staff, students, subjects, notices or a HOD, it will remain unchanged.'),
       actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),
         FilledButton(style:FilledButton.styleFrom(backgroundColor:Colors.red),onPressed:()=>Navigator.pop(ctx,true),child:const Text('Delete Department'))],
     ));
@@ -423,7 +439,17 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
     if(!await _confirmPassword('delete department')||!mounted)return;
     await _saveDirectory(()async{await EduTrackApi.instance.request('admin.departments.remove',payload:{
       'departmentId':row[r'$id'],'confirm':true,'confirmPassword':_password,
-    });},'Unused department deleted.');
+    });},'Unused department deleted.',onFailure:(detail)async{
+      final linked=detail.toLowerCase().contains('department has')||detail.toLowerCase().contains('department was linked');
+      await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(
+        title:Text('Department $department not deleted'),
+        content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+          Text(detail),
+          if(linked)...[const SizedBox(height:12),const Text('Open the department first. Remove or reassign linked students and staff, remove unused classes and batches, clear HOD assignments, and resolve any linked subjects or notices. Then return here to delete the unused department. Existing academic records are protected; nothing was deleted.')],
+        ])),
+        actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('OK'))],
+      ));
+    });
   }
 
   Map<String,dynamic>? _batchRow(String department, String batch) {
@@ -806,6 +832,9 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
   }
 
   bool _importFlowOpen=false;
+  String? _importStatus;
+  void _setImportStatus(String? status){if(mounted)setState(()=>_importStatus=status);}
+
 
   Future<Map<String,dynamic>?> _chooseImportOption({
     required String title,
@@ -827,7 +856,8 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
   }
 
   Future<_ImportDestination?> _chooseImportDestination() async {
-    if(!await _loadDirectory() || !mounted)return null;
+    if(!await _readyDirectory() || !mounted)return null;
+    _setImportStatus(null);
     final department=await _chooseImportOption(title:'Choose Department',
       options:_departments.map((code)=>_departmentRows[code]).whereType<Map<String,dynamic>>().toList(),
       label:(row)=>_val(row,'department_code'),
@@ -835,19 +865,23 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
     if(department==null || !mounted)return null;
     final departmentId=_val(department,r'$id'),code=_val(department,'department_code');
     try{
+      _setImportStatus('Loading available batches…');
       final batchResponse=await EduTrackApi.instance.request('admin.batches.list',payload:{'departmentId':departmentId});
       if(!mounted)return null;
       final batchOptions=_mappedRows(batchResponse['batches']).where((row)=>
         row['id']!=null && row['isActive']!=false && row['legacy']!=true &&
         int.tryParse((row['admissionBatch']??row['startYear']).toString())!=null).toList();
+      _setImportStatus(null);
       final batch=await _chooseImportOption(title:'Choose Batch',options:batchOptions,
         label:(row)=>_val(row,'label'),emptyMessage:'No registered active batches exist in this department. Create a batch and class first.');
       if(batch==null || !mounted)return null;
       final batchId=_val(batch,'id');
       final admissionYear=int.parse((batch['admissionBatch']??batch['startYear']).toString());
+      _setImportStatus('Loading available classes…');
       final classResponse=await EduTrackApi.instance.request('admin.batchClasses.list',payload:{'batchId':batchId});
       if(!mounted)return null;
       final classOptions=_mappedRows(classResponse['classes']).where((row)=>row['id']!=null && row['isActive']==true).toList();
+      _setImportStatus(null);
       final section=await _chooseImportOption(title:'Choose Class',options:classOptions,
         label:(row)=>_val(row,'className'),emptyMessage:'No active classes exist in this batch. Add a class first.');
       if(section==null || !mounted)return null;
@@ -858,7 +892,8 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
 
   Future<void> _importStudents() async {
     if(_importFlowOpen || _savingDirectory)return;
-    _importFlowOpen=true;
+    setState(()=>_importFlowOpen=true);
+    _setImportStatus('Loading student directory…');
     try{
       if(!await _readyDirectory() || !mounted)return;
       _ImportDestination? destination;
@@ -875,7 +910,7 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
       final result=await importStudentsFromExcel(context:context,departments:_departments,
         departmentAliases:_departmentAliases,existingRolls:_students.map((s)=>s.roll).toSet(),
         expectedDepartment:target.department,expectedAdmissionYear:target.admissionYear,
-        targetClassLabel:target.className);
+        targetClassLabel:target.className,onProgress:_setImportStatus);
       if(result==null || !mounted || result.students.isEmpty)return;
       if(result.students.length>200){_message('Import up to 200 students at a time.');return;}
       if(result.students.any((item)=>item.department!=target.department || _batchYear(item.batch)!=target.admissionYear)){
@@ -883,6 +918,7 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
       }
       if(_savingDirectory){_message('A database save is already in progress.');return;}
       _savingDirectory=true;
+      _setImportStatus('Importing ${result.students.length} students…');
       try{
         final rows=result.students.map((item)=>{
           'fullName':item.name,'rollNumber':item.roll,'email':item.email,
@@ -891,6 +927,7 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
         }).toList();
         final imported=await EduTrackApi.instance.request('admin.students.import',payload:{'students':rows});
         final created=imported['createdCount']??0,skipped=imported['skippedCount']??0;
+        _setImportStatus('Refreshing student records…');
         final refreshed=await _loadDirectory();
         if(mounted && _department!=null){
           await _loadBatches(_department!);
@@ -899,7 +936,7 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
         _message(created.toString()+' students imported. '+skipped.toString()+' skipped by database; '+result.duplicates.toString()+' duplicate and '+result.invalid.toString()+' invalid rows skipped in preview.'+(refreshed?'':' Reopen Admin to refresh.'));
       }catch(e){_message('Excel import not completed: $e');}
       finally{_savingDirectory=false;}
-    }finally{_importFlowOpen=false;}
+    }finally{if(mounted)setState((){_importFlowOpen=false;_importStatus=null;});}
   }
 
   Future<void> _removeAccounts(String role,List<String> logins) async {
@@ -1055,12 +1092,12 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
   }
   Future<void> _removeHod(String department) async {
     if((_hods[department]??'').isEmpty || !await _confirmPassword('remove the HOD') || !mounted)return;
-    try {await EduTrackApi.instance.request('admin.departments.assignHod',payload:{'departmentId':_departmentId(department),'staffId':null});await _loadDirectory();_message('HOD removed.');}
+    try {await EduTrackApi.instance.request('admin.departments.assignHod',payload:{'departmentId':_departmentId(department),'staffId':null,'confirmPassword':_password});await _loadDirectory();_message('HOD removed.');}
     catch(e){_message('HOD not removed: $e');}
   }
   Future<void> _deleteSelectedHods() async {
     if(_selectedHods.isEmpty || !await _confirmPassword('remove selected HOD assignments') || !mounted)return;
-    try {for(final d in _selectedHods.toList()){await EduTrackApi.instance.request('admin.departments.assignHod',payload:{'departmentId':_departmentId(d),'staffId':null});}await _loadDirectory();_message('Selected HOD assignments removed.');}
+    try {for(final d in _selectedHods.toList()){await EduTrackApi.instance.request('admin.departments.assignHod',payload:{'departmentId':_departmentId(d),'staffId':null,'confirmPassword':_password});}await _loadDirectory();_message('Selected HOD assignments removed.');}
     catch(e){_message('HOD removal not completed: $e');}
   }
 
@@ -1130,7 +1167,7 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
   }
   Future<void> _deleteSelectedNotices() async {
     if(_selectedNotices.isEmpty||!await _confirmPassword('delete selected notices')||!mounted)return;
-    try {await EduTrackApi.instance.request('admin.notices.delete',payload:{'ids':_selectedNotices.toList()});await _loadAdminNotices();_message('Selected notices deleted.');}
+    try {await EduTrackApi.instance.request('admin.notices.delete',payload:{'ids':_selectedNotices.toList(),'confirmPassword':_password});await _loadAdminNotices();_message('Selected notices deleted.');}
     catch(e){_message('Notices not deleted: $e');}
   }
   Future<void> _deleteSelectedEvents() async {
@@ -1179,7 +1216,7 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
     return Column(children: [Row(children: [TextButton.icon(onPressed: onSelectAll, icon: const Icon(Icons.select_all), label: Text(all ? 'Deselect All' : 'Select All')), const Spacer(), if (selectedCount > 0) Text('$selectedCount selected', style: const TextStyle(color: adminBlue, fontWeight: FontWeight.w600))]),
       if (selectedCount > 0) Row(children: [TextButton(onPressed: onCancel, child: const Text('Cancel')), const Spacer(), FilledButton.tonalIcon(onPressed: onDelete, icon: const Icon(Icons.delete_outline), label: const Text('Delete Selected'))])]);
   }
-  Widget _adminHomeCard({required String title, required String description, required IconData icon, required VoidCallback onTap}) => Card(color: Colors.white, elevation: 0, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18), side: BorderSide(color: Colors.grey.shade200)), clipBehavior: Clip.antiAlias, child: InkWell(onTap: onTap, child: Padding(padding: const EdgeInsets.all(14), child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.center, children: [
+  Widget _adminHomeCard({required String title, required String description, required IconData icon, required VoidCallback? onTap}) => Card(color: Colors.white, elevation: 0, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18), side: BorderSide(color: Colors.grey.shade200)), clipBehavior: Clip.antiAlias, child: InkWell(onTap: onTap, child: Padding(padding: const EdgeInsets.all(14), child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.center, children: [
     Container(padding: const EdgeInsets.all(12), decoration: BoxDecoration(color: const Color(0xFFEEF1FF), borderRadius: BorderRadius.circular(14)), child: Icon(icon, color: adminBlue, size: 28)), const SizedBox(height: 16),
     Text(title, style: const TextStyle(color: adminText, fontSize: 17, fontWeight: FontWeight.bold)), const SizedBox(height: 6), Flexible(child: LayoutBuilder(builder: (context,constraints)=>FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: ConstrainedBox(constraints: BoxConstraints(maxWidth:constraints.maxWidth), child: Text(description, style: TextStyle(color: Colors.blueGrey.shade600, fontSize: 11), maxLines: 3, overflow: TextOverflow.ellipsis))))),
   ]))));
@@ -1188,7 +1225,7 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
     _heading('Admin Dashboard', 'Welcome to EduTrack Admin Workspace.'), const SizedBox(height: 8),
     GridView.count(crossAxisCount: 2, crossAxisSpacing: 12, mainAxisSpacing: 12, childAspectRatio: 0.85, shrinkWrap: true, physics: const NeverScrollableScrollPhysics(), children: [
       _adminHomeCard(title: 'Departments', description: 'Manage departments, students, staff and HODs', icon: Icons.apartment, onTap: () => _go('Departments')),
-      _adminHomeCard(title: 'Upload Student Data', description: 'Import student records from an Excel sheet', icon: Icons.table_view, onTap: _importStudents),
+      _adminHomeCard(title: 'Upload Student Data', description: 'Import student records from an Excel sheet', icon: Icons.table_view, onTap: _importFlowOpen?null:_importStudents),
       _adminHomeCard(title: 'Notices', description: 'Publish and manage college notices', icon: Icons.campaign, onTap: () => _go('Notices')),
       _adminHomeCard(title:'Complaint Box',description:'View and moderate campus complaints',icon:Icons.feedback_outlined,onTap:()=>Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>const ComplaintBoxScreen(role:'admin')))),
     ]),
@@ -1324,7 +1361,7 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
       if(row?['id']!=null && (row?['unassignedCount'] as num? ?? 0)>0)
         SizedBox(width:double.infinity,child:OutlinedButton.icon(onPressed:()=>_linkStudents(row!),icon:const Icon(Icons.link),label:const Text('Link Unassigned Students'))),
       SizedBox(width: double.infinity, child: FilledButton.icon(onPressed: () => _editStudent(), icon: const Icon(Icons.person_add_alt_1), label: const Text('Add Student'))),
-      SizedBox(width: double.infinity, child: OutlinedButton.icon(onPressed: _importStudents, icon: const Icon(Icons.upload_file), label: const Text('Import Students from Excel'))),
+      SizedBox(width: double.infinity, child: OutlinedButton.icon(onPressed: _importFlowOpen?null:_importStudents, icon: const Icon(Icons.upload_file), label: const Text('Import Students from Excel'))),
       _selectionActions(selectedCount: _selectedStudents.where((id) => students.any((s) => s.roll == id)).length, totalCount: students.length,
         onSelectAll: () => setState(() { final ids = students.map((s) => s.roll); if (ids.every(_selectedStudents.contains)) { _selectedStudents.removeAll(ids); } else { _selectedStudents.addAll(ids); } }),
         onCancel: () => setState(() => _selectedStudents.clear()), onDelete: _deleteSelectedStudents),
@@ -1446,7 +1483,10 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
       child: Scaffold(
       backgroundColor: adminBg,
       appBar: AppBar(leading: _isNested ? IconButton(onPressed: _goBack, icon: const Icon(Icons.arrow_back)) : null, title: Text(title, style: const TextStyle(fontWeight: FontWeight.bold)), backgroundColor: Colors.white, foregroundColor: adminText, elevation: 0),
-      body: SafeArea(child: SingleChildScrollView(padding: const EdgeInsets.all(16), child: _content())),
+      body: SafeArea(child: Column(children:[
+        if(_importStatus!=null) Padding(padding:const EdgeInsets.fromLTRB(16,8,16,4),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(_importStatus!,style:const TextStyle(fontWeight:FontWeight.w600)),const SizedBox(height:6),const LinearProgressIndicator()])),
+        Expanded(child:SingleChildScrollView(padding: const EdgeInsets.all(16), child: _content())),
+      ])),
       bottomNavigationBar: NavigationBar(selectedIndex: _tab, backgroundColor: Colors.white, indicatorColor: const Color(0xFFEEF1FF), onDestinationSelected: (i) => _go(['Home', 'Notifications', 'Settings'][i]), destinations: const [
         NavigationDestination(icon: Icon(Icons.home_outlined), selectedIcon: Icon(Icons.home), label: 'Home'),
         NavigationDestination(icon: Icon(Icons.notifications_outlined), selectedIcon: Icon(Icons.notifications), label: 'Notifications'),
