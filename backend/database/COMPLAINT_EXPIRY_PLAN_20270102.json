@@ -1,0 +1,94 @@
+{
+  "reviewOnly": false,
+  "databaseId": "edutrack_db",
+  "tableId": "complaints",
+  "column": {
+    "key": "expires_at",
+    "type": "datetime",
+    "required": false
+  },
+  "index": {
+    "key": "expires_at",
+    "type": "key",
+    "columns": [
+      "expires_at"
+    ],
+    "orders": [
+      "ASC"
+    ]
+  },
+  "migration": [
+    "appwrite tablesdb create-datetime-column --database-id edutrack_db --table-id complaints --key expires_at --required=false --force --json",
+    "Wait for column status available; verify nullable with get-table --raw.",
+    "appwrite tablesdb create-index --database-id edutrack_db --table-id complaints --key expires_at --type key --columns expires_at --force --json",
+    "Wait for index status available and verify exact column, table permissions unchanged."
+  ],
+  "function": {
+    "id": "edutrack-complaint-expiry",
+    "name": "Complaint expiry cleanup",
+    "runtime": "node-26",
+    "entrypoint": "src/complaint-expiry.js",
+    "commands": "npm install",
+    "timeout": 30,
+    "execute": [],
+    "scopes": [
+      "rows.read",
+      "rows.write",
+      "files.read",
+      "files.write"
+    ],
+    "schedule": "",
+    "events": [],
+    "noPublicDomain": true,
+    "interval": 60
+  },
+  "deployment": [
+    "Create private function with schedule disabled, omitted execute permissions, exact scopes, and node-26 runtime. Verify settings by get --raw.",
+    "Stage the same tested API source and package manifests, excluding node_modules/tests. Create deployment with entrypoint src/complaint-expiry.js, no automatic activation. Wait ready and verify exact deployment.",
+    "Activate private function only after approval. On Free use interval=60; cron and shorter intervals were rejected.",
+    "Verify interval=60, execute=[], scopes, runtime, and actual scheduled execution history.",
+    "API precedes website. Legacy null expiry remains. Expired complaints disappear from feed and attachment access at expiry; physical deletion occurs on hourly cleanup, potentially delayed by provider."
+  ],
+  "officialScheduleReference": "https://appwrite.io/docs/products/functions/execute",
+  "officialTriggerReference": "https://appwrite.io/docs/products/functions/develop",
+  "rollback": "Stop schedule before rolling back API if necessary. Do not remove expiry column, index or records. Never remove historical enum values.",
+  "alternativeExistingFunction": {
+    "id": "edutrack-admin-bootstrap",
+    "required": "Explicit approval only; existing disabled function may be repurposed to avoid two-function plan limit",
+    "steps": [
+      "Record exact previous deployment ID and all settings for rollback before changes",
+      "Keep disabled while staging/activating private scheduler payload",
+      "Change execute permissions to exact [] and least privilege scopes rows.read rows.write files.read files.write; remove users scopes",
+      "Verify execute=[], no public access, exact deployment and entrypoint before setting interval=60 and enabling.",
+      "Rollback by disable schedule, restore prior deployment and prior settings; do not delete schema or records"
+    ],
+    "rollbackSnapshot": {
+      "deploymentId": "6b366ae643a3cd71821c",
+      "enabled": false,
+      "name": "EduTrack Admin Bootstrap",
+      "schedule": "",
+      "execute": [
+        "any"
+      ],
+      "scopes": [
+        "users.read",
+        "users.write",
+        "rows.read",
+        "rows.write"
+      ],
+      "commands": "",
+      "runtime": "node-26",
+      "timeout": 30,
+      "entrypoint": "src/main.js",
+      "description": "Secure one-time creation of the initial EduTrack Super Admin"
+    }
+  },
+  "liveRelease": {
+    "functionId": "edutrack-admin-bootstrap",
+    "deploymentId": "6b3879211d2948427bd1",
+    "apiDeploymentId": "6b3878532acc73641e09",
+    "interval": 60,
+    "execute": [],
+    "cronSupported": false
+  }
+}

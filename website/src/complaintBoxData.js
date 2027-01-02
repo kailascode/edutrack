@@ -16,7 +16,9 @@ export function complaintView(row) {
     if(typeof a.attachmentId!=="string"||!a.attachmentId||typeof a.fileName!=="string")throw new Error("Invalid attachment.");
     return {attachmentId:a.attachmentId,name:a.fileName,size:a.fileSize};
   });
-  return {id:row.id,body:row.body,authorRole:row.authorRole,createdAt:row.createdAt,
+  const expiresAt=row.expiresAt??null;
+  if(expiresAt!==null&&(typeof expiresAt!=="string"||!Number.isFinite(Date.parse(expiresAt))))throw new Error("Invalid complaint expiry.");
+  return {id:row.id,body:row.body,authorRole:row.authorRole,createdAt:row.createdAt,expiresAt,
     status:row.status,expectedAttachments,attachments,canDelete:row.canDelete===true,isMine:row.isMine===true};
 }
 export function roleLabel(role){return role==="staff"?"Staff":"Student";}
@@ -59,4 +61,39 @@ export async function completeComplaintDraft({send,upload}, complaint, prepared,
   }catch(error){
     return {published:false,message:"Publication was not confirmed. Refresh and check Your drafts or the campus feed before retrying. "+(error?.message||"")};
   }
+}
+export const COMPLAINT_MAX_DELETE=20;
+export function canSelectComplaint(row){
+  return row?.isMine===true&&row?.canDelete===true&&typeof row.id==="string"&&Boolean(row.id);
+}
+export function ownComplaintIds(rows){
+  return [...new Set(rows.filter(canSelectComplaint).map(row=>row.id))];
+}
+export function visibleComplaintSelection(selected,rows){
+  const eligible=new Set(ownComplaintIds(rows));
+  return [...new Set(selected)].filter(id=>eligible.has(id)).slice(0,COMPLAINT_MAX_DELETE);
+}
+// Only a current visible, owner-authorized selection may reach the existing
+// password-confirmed deletion endpoint. Never claim success on a partial result.
+export async function deleteOwnComplaints(send,requested,visibleRows){
+  const ids=visibleComplaintSelection(requested,visibleRows);
+  if(!ids.length||ids.length!==new Set(requested).size)throw new Error("Select up to 20 of your own visible complaints.");
+  const result=await send("complaints.delete",{ids},true);
+  if(result?.deletedCount!==ids.length)throw new Error("Removal of all selected complaints was not confirmed.");
+  return ids;
+}
+// Campus expiry follows the Indian calendar regardless of the browser's local
+// timezone. IST is a fixed +05:30 offset; the selected date ends at 18:29:59.999Z.
+export function todayIndiaDate(now=Date.now()){
+  return new Date(Number(now)+330*60*1000).toISOString().slice(0,10);
+}
+export function complaintExpiryIso(date,now=Date.now()){
+  if(typeof date!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(date)||date<todayIndiaDate(now))throw new Error("Choose an expiry date of today or later (India time).");
+  const instant=new Date(date+"T18:29:59.999Z");
+  if(!Number.isFinite(instant.getTime())||instant.toISOString().slice(0,10)!==date||instant.getTime()<=Number(now))throw new Error("Choose a valid future expiry date.");
+  return instant.toISOString();
+}
+export function complaintExpiryLabel(expiresAt){
+  if(!expiresAt)return null;
+  return new Intl.DateTimeFormat("en-IN",{timeZone:"Asia/Kolkata",day:"numeric",month:"short",year:"numeric"}).format(new Date(expiresAt));
 }

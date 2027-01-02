@@ -60,7 +60,8 @@ void main(){
       calls.add({'action':action,...payload});
       if(action=='complaints.list')return {'complaints':created?[row('new',body:body,mine:true,canDelete:true)]:[],'drafts':[],'nextCursor':null};
       if(action=='complaints.create'){
-        expect(payload,{'body':body,'campusVisibleConsent':true,'attachmentCount':0});
+        expect(payload['body'],body);expect(payload['campusVisibleConsent'],true);expect(payload['attachmentCount'],0);
+        final expiry=DateTime.parse(payload['expiresAt'] as String);expect(expiry.isUtc,true);expect(expiry.hour,18);expect(expiry.minute,29);expect(expiry.second,59);expect(expiry.isAfter(DateTime.now().toUtc()),true);
         created=true;return {'complaint':row('new',body:body,mine:true,canDelete:true)};
       }
       throw StateError('Unexpected $action');
@@ -83,8 +84,10 @@ void main(){
     await tester.ensureVisible(consent);
     await tester.tap(consent);
     await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(publish).onPressed,isNull);
+    final expiry=find.byKey(const Key('complaint-expiry-date'));await tester.ensureVisible(expiry);await tester.tap(expiry);await tester.pumpAndSettle();await tester.tap(find.text('OK'));await tester.pumpAndSettle();
     expect(tester.widget<FilledButton>(publish).onPressed,isNotNull);
-    await tester.tap(publish);
+    await tester.ensureVisible(publish);await tester.tap(publish);
     await tester.pumpAndSettle();
     expect(created,isTrue);
     expect(find.byKey(const ValueKey('complaint-item-new')),findsOneWidget);
@@ -109,6 +112,29 @@ void main(){
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('remove-complaint')),findsNothing);
   });
+  for(final role in ['staff','student']){
+    testWidgets('$role selects only own complaints and password-confirmed bulk deletes',(tester)async{
+      final calls=<Map<String,dynamic>>[];
+      bool deleted=false;
+      EduTrackApi.debugRequestOverride=(action,payload)async{
+        if(action=='complaints.list')return {'complaints':[if(!deleted)...[row('own1',role:role,mine:true,canDelete:true),row('own2',role:role,mine:true,canDelete:true)],row('other',role:role,canDelete:true)],'drafts':[],'nextCursor':null};
+        if(action=='complaints.delete'){calls.add(payload);expect(payload,{'ids':['own1','own2'],'confirmPassword':'confirm-only'});deleted=true;return {'deletedCount':2};}
+        throw StateError('Unexpected $action');
+      };
+      await mount(tester,role);
+      await tester.tap(find.byKey(const Key('select-complaints')));await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('select-complaint-other')),findsNothing);
+      expect(find.byKey(const ValueKey('select-complaint-own1')),findsOneWidget);
+      await tester.tap(find.byKey(const Key('select-all-complaints')));await tester.pumpAndSettle();
+      expect(find.text('2/20 selected'),findsOneWidget);
+      await tester.tap(find.byKey(const Key('delete-selected-complaints')));await tester.pumpAndSettle();
+      expect(calls,isEmpty);await tester.enterText(find.byKey(const Key('complaint-bulk-password')),'confirm-only');
+      await tester.tap(find.byKey(const Key('confirm-bulk-complaint-delete')));await tester.pumpAndSettle();
+      expect(deleted,true);expect(calls.length,1);
+      expect(find.byKey(const ValueKey('complaint-item-other')),findsOneWidget);
+      expect(find.byKey(const ValueKey('complaint-item-own1')),findsNothing);
+    });
+  }
   test('private download negotiates complaint chunks and verifies byte ranges',()async{
     final calls=<String>[];
     EduTrackApi.debugRequestOverride=(action,payload)async{

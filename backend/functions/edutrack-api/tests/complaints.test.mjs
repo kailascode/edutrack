@@ -143,3 +143,47 @@ test('pagination returns published rows only and private drafts remain inaccessi
   const p2=await handleComplaintsList(f.ctx,admin,{limit:1,cursor:p1.nextCursor});assert.equal(p2.complaints.length,1);assert.notEqual(p2.complaints[0].id,p1.complaints[0].id);
   await assert.rejects(handleComplaintsList(f.ctx,admin,{cursor:draft.id}),/Invalid complaint page/);
 });
+test('expiry validation rejects past and malformed dates; legacy complaint stays visible',async()=>{
+ const f=fixture();
+ const {cleanupExpiredComplaints}=await import('../src/complaints.js');
+ for(const expiry of ['2000-01-01T00:00:00.000Z','bad','2027-02-31T18:29:59.999Z'])await assert.rejects(handleComplaintsCreate(f.ctx,student,{body:'Library',campusVisibleConsent:true,expiresAt:expiry}),e=>e.code==='COMPLAINT_EXPIRY_INVALID');
+ const future=new Date(Date.now()+86400000).toISOString();
+ const current=(await handleComplaintsCreate(f.ctx,student,{body:'Campus issue',campusVisibleConsent:true,expiresAt:future})).complaint;
+ const legacy=await f.create(staff);assert.equal(current.expiresAt,future);assert.equal(legacy.expiresAt,null);
+ await f.db.updateRow({tableId:'complaints',rowId:current.id,data:{expires_at:'2000-01-01T00:00:00.000Z'}});
+ assert.deepEqual((await handleComplaintsList(f.ctx,admin)).complaints.map(c=>c.id),[legacy.id]);
+ assert.equal((await cleanupExpiredComplaints(f.ctx)).deleted,1);
+ assert.deepEqual(f.rows('complaints').map(c=>c.$id),[legacy.id]);
+});
+test('expired complaint attachment access stops; schedule deletes attached files and partial draft upload',async()=>{
+ const {cleanupExpiredComplaints}=await import('../src/complaints.js');
+ const {cleanupComplaintUploadSessions}=await import('../src/file-transfer.js');
+ const f=fixture(),post=await f.create(student,1),draft=await f.create(staff,1);
+ const {attachment}=await f.upload(student,post.id);
+ await handleComplaintsPublish(f.ctx,student,{id:post.id});
+ const {uploadId}=await f.begin(staff,draft.id);await h.chunk(f.ctx,staff,{uploadId,index:0,base64:Buffer.alloc(UPLOAD_CHUNK).toString('base64')});
+ for(const id of [post.id,draft.id])await f.db.updateRow({tableId:'complaints',rowId:id,data:{expires_at:'2000-01-01T00:00:00.000Z'}});
+ await assert.rejects(handleFilesDownload(f.ctx,other,{attachmentId:attachment.attachmentId}),e=>e.code==='COMPLAINT_EXPIRED');
+ await assert.rejects(handleComplaintsPublish(f.ctx,staff,{id:draft.id}),e=>e.code==='COMPLAINT_EXPIRED');
+ assert.deepEqual(await cleanupExpiredComplaints(f.ctx,cleanupComplaintUploadSessions),{deleted:2,pending:0});
+ assert.equal(f.storage.size,0);assert.equal(f.rows('complaints').length,0);assert.equal(f.rows('file_attachments').length,0);
+});
+test('scheduled entrypoint rejects HTTP without consulting credentials or record IDs',async()=>{
+ const {default:run}=await import('../src/complaint-expiry.js');
+ const response=await run({req:{headers:{'x-appwrite-trigger':'http'},body:{id:'any'}},res:{json:(body,status)=>({body,status})},error:()=>{}});
+ assert.equal(response.status,403);
+});
+test('strict scheduler gate rejects authenticated or delayed client context, nonempty input, and ambiguous headers',async()=>{
+ const {isComplaintCron}=await import('../src/complaint-expiry.js');
+ assert(isComplaintCron({headers:{'x-appwrite-trigger':'schedule'},path:'/',body:'',query:{}}));
+ for(const req of [
+  {headers:{'x-appwrite-trigger':'http'}},
+  {headers:{'x-appwrite-trigger':'schedule','x-appwrite-user-id':'stu'}},
+  {headers:{'x-appwrite-trigger':'schedule','x-appwrite-user-jwt':'fixture'}},
+  {headers:{'x-appwrite-trigger':'schedule','x-appwrite-client-ip':'127.0.0.1'}},
+  {headers:{'x-appwrite-trigger':'schedule','X-Appwrite-Trigger':'http'}},
+  {headers:{'x-appwrite-trigger':'schedule'},body:{ids:['x']}},
+  {headers:{'x-appwrite-trigger':'schedule'},query:{action:'anything'}},
+  {headers:{'x-appwrite-trigger':'schedule'},path:'/cleanup'}
+ ])assert.equal(isComplaintCron(req),false);
+});

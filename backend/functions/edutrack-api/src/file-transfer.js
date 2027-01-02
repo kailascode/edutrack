@@ -285,3 +285,15 @@ async function readRange(ctx,a,start,end){
   try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>end-start+1)throw conflict('Storage range exceeded its bound.');chunks.push(Buffer.from(value));}}finally{await reader.cancel().catch(()=>{});}
   return Buffer.concat(chunks);
 }
+
+// Scheduler calls this only after the complaint was made unavailable by its deletion state.
+export async function cleanupComplaintUploadSessions(ctx,complaint){
+  const db=ctx.tablesDB;let offset=0;const targets=[];
+  for(let page=0;page<20;page++){
+    const batch=await db.listRows({databaseId:DB_ID,tableId:TABLE,queries:[Query.equal('owner_id',complaint.owner_id),Query.equal('status',['open','aborting']),Query.limit(100),Query.offset(offset)]});
+    for(const row of batch.rows)if(row.owner_id===complaint.owner_id&&row.entity_type==='complaint'&&row.entity_id===complaint.$id)targets.push(row);
+    if(batch.rows.length<100)break;
+    offset+=100;if(page===19)throw conflict('Too many active upload sessions to clean safely.');
+  }
+  for(const row of targets)await clean(ctx,{authUserId:complaint.owner_id},row);
+}

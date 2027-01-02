@@ -42,20 +42,23 @@ class _Attachment {
 }
 class _Complaint {
   final String id,body,authorRole,createdAt,status;
+  final DateTime? expiresAt;
   final bool isMine,canDelete;
   final int expectedAttachments;
   final List<_Attachment> attachments;
-  const _Complaint({required this.id,required this.body,required this.authorRole,required this.createdAt,required this.status,required this.isMine,required this.canDelete,required this.expectedAttachments,required this.attachments});
+  const _Complaint({required this.id,required this.body,required this.authorRole,required this.createdAt,required this.status,required this.isMine,required this.canDelete,required this.expectedAttachments,required this.attachments,this.expiresAt});
   bool get isDraft=>status=='draft';
+  bool get isDeleting=>status=='deleting';
   factory _Complaint.fromJson(Map raw){
     final id=raw['id'],body=raw['body'],role=raw['authorRole'],status=raw['status']??'published';
-    if(id is! String||id.isEmpty||body is! String||body.trim().isEmpty||!['staff','student'].contains(role)||!['draft','published'].contains(status))throw const FormatException('Invalid complaint.');
+    if(id is! String||id.isEmpty||body is! String||body.trim().isEmpty||!['staff','student'].contains(role)||!['draft','published','deleting'].contains(status))throw const FormatException('Invalid complaint.');
     final attachments=(raw['attachments'] as List? ?? const []).map((row)=>_Attachment.fromJson(row as Map)).toList();
     final expected=raw['expectedAttachments']??attachments.length;
     if(expected is! int||expected<0||expected>5||attachments.length>expected)throw const FormatException('Invalid complaint attachments.');
-    return _Complaint(id:id,body:body,authorRole:role as String,createdAt:raw['createdAt']?.toString()??'',status:status as String,isMine:raw['isMine']==true,canDelete:raw['canDelete']==true,expectedAttachments:expected,attachments:attachments);
+    return _Complaint(id:id,body:body,authorRole:role as String,createdAt:raw['createdAt']?.toString()??'',status:status as String,isMine:raw['isMine']==true,canDelete:raw['canDelete']==true,expectedAttachments:expected,attachments:attachments,expiresAt:DateTime.tryParse(raw['expiresAt']?.toString()??''));
   }
   String get roleLabel=>authorRole=='staff'?'Staff':'Student';
+  String get expiryLabel=>expiresAt==null?'':_campusDateLabel(expiresAt!.toUtc().add(const Duration(hours:5,minutes:30)));
   String get dateLabel{
     final date=DateTime.tryParse(createdAt)?.toLocal();
     if(date==null)return '';
@@ -63,6 +66,10 @@ class _Complaint {
     return '${two(date.day)}/${two(date.month)}/${date.year}';
   }
 }
+
+String _campusDateLabel(DateTime date)=>'${date.day.toString().padLeft(2,"0")}/${date.month.toString().padLeft(2,"0")}/${date.year}';
+DateTime _campusToday(){final d=DateTime.now().toUtc().add(const Duration(hours:5,minutes:30));return DateTime(d.year,d.month,d.day);}
+DateTime _expiryInstant(DateTime date)=>DateTime.utc(date.year,date.month,date.day,18,29,59,999);
 
 String _message(Object error)=>error.toString().replaceFirst(RegExp(r'^Exception: '),'');
 String _sizeLabel(int bytes)=>bytes>=1000000?'${(bytes/1000000).toStringAsFixed(1)} MB':'${(bytes/1024).ceil()} KiB';
@@ -96,7 +103,9 @@ class ComplaintBoxScreen extends StatefulWidget {
 }
 class _ComplaintBoxScreenState extends State<ComplaintBoxScreen>{
   final _complaints=<_Complaint>[],_drafts=<_Complaint>[];
-  bool _loading=true,_busy=false;
+  bool _loading=true,_busy=false,_selecting=false;
+  final _selected=<String>{};
+  List<_Complaint> get _eligible=>_complaints.where((row)=>row.isMine&&row.canDelete).toList();
   String? _error,_nextCursor,_progressLabel;
   double? _progress;
   int _generation=0;
@@ -110,11 +119,11 @@ class _ComplaintBoxScreenState extends State<ComplaintBoxScreen>{
     if(mounted)setState((){_loading=true;_error=null;});
     try{
       final response=await EduTrackApi.instance.request('complaints.list',payload:{'limit':50,if(cursor!=null)'cursor':cursor});
-      final rows=(response['complaints'] as List? ?? const []).map((row)=>_Complaint.fromJson(row as Map)).where((row)=>!row.isDraft).toList();
-      final drafts=(response['drafts'] as List? ?? const []).map((row)=>_Complaint.fromJson(row as Map)).where((row)=>row.isDraft&&row.isMine).toList();
+      final rows=(response['complaints'] as List? ?? const []).map((row)=>_Complaint.fromJson(row as Map)).where((row)=>row.status=='published').toList();
+      final drafts=(response['drafts'] as List? ?? const []).map((row)=>_Complaint.fromJson(row as Map)).where((row)=>(row.isDraft||row.isDeleting)&&row.isMine).toList();
       if(!mounted||generation!=_generation)return;
       setState((){
-        if(!more){_complaints.clear();_drafts..clear()..addAll(drafts);}
+        if(!more){_complaints.clear();_drafts..clear()..addAll(drafts);_selected.clear();_selecting=false;}
         final existing=_complaints.map((row)=>row.id).toSet();
         _complaints.addAll(rows.where((row)=>existing.add(row.id)));
         final next=response['nextCursor'];
@@ -132,7 +141,7 @@ class _ComplaintBoxScreenState extends State<ComplaintBoxScreen>{
     try{
       final prepared=await _prepare(request.files,[for(var i=1;i<=request.files.length;i++)i]);
       _report('Creating complaint...',null);
-      final result=await EduTrackApi.instance.request('complaints.create',payload:{'body':request.body,'campusVisibleConsent':true,'attachmentCount':prepared.length});
+      final result=await EduTrackApi.instance.request('complaints.create',payload:{'body':request.body,'campusVisibleConsent':true,'attachmentCount':prepared.length,'expiresAt':request.expiresAt.toIso8601String()});
       final created=_Complaint.fromJson(result['complaint'] as Map);
       if(!created.isMine||created.expectedAttachments!=prepared.length)throw StateError('Unexpected complaint response.');
       if(prepared.isNotEmpty){await _completeDraft(created,prepared,_report);}
@@ -146,20 +155,65 @@ class _ComplaintBoxScreenState extends State<ComplaintBoxScreen>{
     final changed=await Navigator.of(context).push<bool>(MaterialPageRoute(builder:(_)=>_ComplaintDetail(complaint:row,canPost:_canPost)));
     if(mounted&&changed==true)await _reload();
   }
+  void _toggle(_Complaint row){
+    if(_busy||!_selecting||!row.isMine||!row.canDelete||row.status!='published')return;
+    setState((){
+      if(!_selected.remove(row.id)&&_selected.length<20)_selected.add(row.id);
+    });
+  }
+  Future<void> _deleteSelected() async {
+    if(_busy||!_canPost||_selected.isEmpty)return;
+    final ids=_eligible.where((row)=>_selected.contains(row.id)).map((row)=>row.id).toList();
+    if(ids.isEmpty||ids.length>20)return;
+    final controller=TextEditingController();
+    final route=DialogRoute<String>(context:context,barrierDismissible:false,builder:(ctx)=>AlertDialog(
+      title:Text('Delete ${ids.length} selected complaint(s)?'),
+      content:Column(mainAxisSize:MainAxisSize.min,children:[
+        const Text('Permanently remove your selected complaints and their attachments?'),
+        const SizedBox(height:10),
+        TextField(key:const Key('complaint-bulk-password'),controller:controller,obscureText:true,autofocus:true,autocorrect:false,enableSuggestions:false,decoration:const InputDecoration(labelText:'Current password')),
+      ]),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cancel')),
+        FilledButton(key:const Key('confirm-bulk-complaint-delete'),onPressed:(){if(controller.text.isNotEmpty)Navigator.pop(ctx,controller.text);},child:const Text('Confirm delete'))],
+    ));
+    String? password;
+    try{password=await Navigator.of(context).push(route);await route.completed;}finally{controller.clear();controller.dispose();}
+    if(!mounted||password==null||password.isEmpty)return;
+    setState((){_busy=true;_progressLabel='Deleting selected complaints...';_progress=null;});
+    try{
+      final result=await EduTrackApi.instance.request('complaints.delete',payload:{'ids':ids,'confirmPassword':password});
+      if(result['deletedCount']!=ids.length)throw StateError('The server did not confirm every deletion. Refresh and retry remaining items.');
+      if(mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text('${ids.length} complaint(s) deleted.')));
+    }catch(error){
+      if(mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(_message(error))));
+    }finally{
+      if(mounted){setState((){_busy=false;_progressLabel=null;_selected.clear();_selecting=false;});await _reload();}
+    }
+  }
   Widget _row(_Complaint row)=>Card(child:ListTile(
     key:ValueKey('complaint-item-${row.id}'),
-    leading:CircleAvatar(child:Icon(row.isDraft?Icons.edit_note:Icons.feedback_outlined)),
+    leading:_selecting&&row.status=='published'&&row.isMine&&row.canDelete
+      ?Checkbox(key:ValueKey('select-complaint-${row.id}'),value:_selected.contains(row.id),onChanged:_busy||(!_selected.contains(row.id)&&_selected.length>=20)?null:(_)=>_toggle(row))
+      :CircleAvatar(child:Icon(row.isDeleting?Icons.delete_outline:row.isDraft?Icons.edit_note:Icons.feedback_outlined)),
     title:Text(row.body,maxLines:2,overflow:TextOverflow.ellipsis),
-    subtitle:Text([if(row.isDraft)'Private draft',row.roleLabel,if(row.dateLabel.isNotEmpty)row.dateLabel,if(row.attachments.isNotEmpty)'${row.attachments.length} attachment(s)'].join(' • ')),
-    trailing:const Icon(Icons.chevron_right),
-    onTap:_busy?null:()=>_open(row),
+    subtitle:Text([if(row.isDeleting)'Deletion pending',if(row.isDraft)'Private draft',row.roleLabel,if(row.dateLabel.isNotEmpty)row.dateLabel,if(row.expiryLabel.isNotEmpty)'Expires ${row.expiryLabel}',if(row.attachments.isNotEmpty)'${row.attachments.length} attachment(s)'].join(' • ')),
+    trailing:_selecting&&row.status=='published'?null:const Icon(Icons.chevron_right),
+    onTap:_busy?null:_selecting&&row.status=='published'?(row.isMine&&row.canDelete?()=>_toggle(row):null):()=>_open(row),
   ));
   @override Widget build(BuildContext context)=>PopScope(
     canPop:!_busy,
     child:Scaffold(
-      appBar:AppBar(title:const Text('Complaint Box'),actions:[IconButton(tooltip:'Refresh complaints',onPressed:_loading||_busy?null:()=>_reload(),icon:const Icon(Icons.refresh))]),
+      appBar:AppBar(title:const Text('Complaint Box'),actions:[
+        if(_canPost&&_eligible.isNotEmpty)IconButton(
+          key:const Key('select-complaints'),
+          tooltip:_selecting?'Cancel selection':'Select complaints',
+          onPressed:_loading||_busy?null:()=>setState((){_selecting=!_selecting;_selected.clear();}),
+          icon:Icon(_selecting?Icons.close:Icons.checklist_rounded),
+        ),
+        IconButton(tooltip:'Refresh complaints',onPressed:_loading||_busy?null:()=>_reload(),icon:const Icon(Icons.refresh)),
+      ]),
       floatingActionButtonLocation:FloatingActionButtonLocation.endFloat,
-      floatingActionButton:_canPost?FloatingActionButton(
+      floatingActionButton:_canPost&&!_selecting?FloatingActionButton(
         key:const Key('new-complaint'),
         tooltip:'Add complaint',
         onPressed:_busy?null:_compose,
@@ -174,11 +228,16 @@ class _ComplaintBoxScreenState extends State<ComplaintBoxScreen>{
           const SizedBox(height:3),
           const Text('Role-only complaints',style:TextStyle(color:Colors.blueGrey,fontSize:13)),
           const SizedBox(height:12),
+          if(_selecting)Wrap(spacing:8,runSpacing:4,crossAxisAlignment:WrapCrossAlignment.center,children:[
+            Text('${_selected.length}/20 selected'),
+            TextButton(key:const Key('select-all-complaints'),onPressed:_busy?null:()=>setState((){_selected..clear()..addAll(_eligible.take(20).map((row)=>row.id));}),child:const Text('Select all mine')),
+            FilledButton.icon(key:const Key('delete-selected-complaints'),onPressed:_busy||_selected.isEmpty?null:_deleteSelected,icon:const Icon(Icons.delete_outline),label:const Text('Delete selected')),
+          ]),
           if(_progressLabel!=null)...[const SizedBox(height:10),Text(_progressLabel!),LinearProgressIndicator(value:_progress),if(_progress!=null)Text('${(_progress!*100).round()}%')],
           if(_error!=null)...[const SizedBox(height:12),Text(_error!,style:TextStyle(color:Theme.of(context).colorScheme.error)),TextButton(onPressed:_busy||_loading?null:()=>_reload(),child:const Text('Retry'))],
           if(_drafts.isNotEmpty)Card(child:ExpansionTile(
             title:const Text('Your private drafts',style:TextStyle(fontWeight:FontWeight.w600)),
-            subtitle:Text('${_drafts.length} unpublished'),
+            subtitle:Text('${_drafts.length} private or pending'),
             leading:const Icon(Icons.edit_note),
             children:_drafts.map(_row).toList(),
           )),
@@ -195,7 +254,8 @@ class _ComplaintBoxScreenState extends State<ComplaintBoxScreen>{
 class _ComplaintInput{
   final String body;
   final List<PlatformFile> files;
-  const _ComplaintInput(this.body,this.files);
+  final DateTime expiresAt;
+  const _ComplaintInput(this.body,this.files,this.expiresAt);
 }
 class _ComplaintComposer extends StatefulWidget{
   const _ComplaintComposer();
@@ -205,6 +265,12 @@ class _ComplaintComposerState extends State<_ComplaintComposer>{
   final _body=TextEditingController();
   final _files=<PlatformFile>[];
   bool _consent=false,_picking=false;
+  DateTime? _expiryDate;
+  Future<void> _chooseExpiry() async {
+    final today=_campusToday();
+    final selected=await showDatePicker(context:context,initialDate:_expiryDate??today,firstDate:today,lastDate:DateTime(today.year+5,today.month,today.day),helpText:'Select complaint expiry date');
+    if(selected!=null&&mounted)setState(()=>_expiryDate=selected);
+  }
   String? _error;
   @override void dispose(){_body.dispose();super.dispose();}
   Future<void> _pick()async{
@@ -233,6 +299,8 @@ class _ComplaintComposerState extends State<_ComplaintComposer>{
         const Text(_visibilityWarning,style:TextStyle(fontSize:13)),
         const SizedBox(height:12),
         TextField(key:const Key('complaint-body'),controller:_body,enabled:!_picking,onChanged:(_)=>setState(()=>_consent=false),maxLength:3000,minLines:3,maxLines:6,decoration:const InputDecoration(labelText:'Complaint',border:OutlineInputBorder())),
+        OutlinedButton.icon(key:const Key('complaint-expiry-date'),onPressed:_picking?null:_chooseExpiry,icon:const Icon(Icons.calendar_today),label:Text(_expiryDate==null?'Choose expiry date':'Expires ${_campusDateLabel(_expiryDate!)} (IST)')),
+        const Text('Automatically removed at the end of the selected date (IST).',style:TextStyle(fontSize:12)),
         OutlinedButton.icon(onPressed:_picking||_files.length>=5?null:_pick,icon:const Icon(Icons.attach_file),label:Text(_picking?'Choosing...':'Attach files (up to 5 × 50 MB)')),
         for(var i=0;i<_files.length;i++)ListTile(contentPadding:EdgeInsets.zero,title:Text(_files[i].name,maxLines:1,overflow:TextOverflow.ellipsis),subtitle:Text('Campus name: ${neutralComplaintAttachmentName(_files[i].name,i+1)}'),trailing:IconButton(tooltip:'Remove attachment',onPressed:_picking?null:()=>setState((){_files.removeAt(i);_consent=false;}),icon:const Icon(Icons.close))),
         CheckboxListTile(key:const Key('complaint-consent'),contentPadding:EdgeInsets.zero,value:_consent,onChanged:_picking?null:(value)=>setState(()=>_consent=value==true),title:const Text('I understand the entire campus can view this complaint and its attachments. I have removed identifying and confidential information.'),controlAffinity:ListTileControlAffinity.leading),
@@ -240,7 +308,7 @@ class _ComplaintComposerState extends State<_ComplaintComposer>{
       ])),
       actions:[
         TextButton(onPressed:_picking?null:()=>Navigator.pop(context),child:const Text('Cancel')),
-        FilledButton(key:const Key('publish-complaint'),onPressed:_picking||!_consent||_body.text.trim().isEmpty||_body.text.trim().length>3000?null:()=>Navigator.pop(context,_ComplaintInput(_body.text.trim(),List.of(_files))),child:const Text('Publish complaint')),
+        FilledButton(key:const Key('publish-complaint'),onPressed:_picking||!_consent||_expiryDate==null||_body.text.trim().isEmpty||_body.text.trim().length>3000?null:()=>Navigator.pop(context,_ComplaintInput(_body.text.trim(),List.of(_files),_expiryInstant(_expiryDate!))),child:const Text('Publish complaint')),
       ],
     ),
   );
@@ -311,6 +379,8 @@ class _ComplaintDetailState extends State<_ComplaintDetail>{
       appBar:AppBar(title:const Text('Complaint details')),
       body:SafeArea(child:ListView(padding:const EdgeInsets.all(16),children:[
         Row(children:[const Icon(Icons.person_outline),const SizedBox(width:8),Text(row.roleLabel,style:const TextStyle(fontWeight:FontWeight.bold,fontSize:17)),const Spacer(),Text(row.dateLabel)]),
+        if(row.expiryLabel.isNotEmpty)Text('Expires ${row.expiryLabel} (IST)'),
+        if(row.isDeleting)const Padding(padding:EdgeInsets.only(top:12),child:Text('Removal pending. Confirm removal again to finish cleanup.',style:TextStyle(fontWeight:FontWeight.bold))),
         if(row.isDraft)const Padding(padding:EdgeInsets.only(top:12),child:Text('Private draft — not visible on campus until published.',style:TextStyle(fontWeight:FontWeight.bold))),
         const SizedBox(height:16),
         SelectableText(row.body,style:const TextStyle(fontSize:16)),
@@ -320,7 +390,7 @@ class _ComplaintDetailState extends State<_ComplaintDetail>{
         for(final file in row.attachments)Card(child:ListTile(
           leading:Icon(file.mimeType.startsWith('image/')?Icons.image_outlined:Icons.attach_file),
           title:Text(file.name),subtitle:Text(_sizeLabel(file.size)),trailing:const Icon(Icons.visibility_outlined),
-          onTap:_busy?null:()=>Navigator.of(context).push(MaterialPageRoute(builder:(_)=>MaterialPreviewPage(attachmentId:file.id,fileName:file.name))),
+          onTap:_busy||row.isDeleting?null:()=>Navigator.of(context).push(MaterialPageRoute(builder:(_)=>MaterialPreviewPage(attachmentId:file.id,fileName:file.name))),
         )),
         if(row.isDraft&&row.isMine&&widget.canPost)FilledButton.icon(onPressed:_busy?null:_resume,icon:const Icon(Icons.publish),label:const Text('Resume / publish draft')),
         if(row.canDelete)OutlinedButton.icon(key:const Key('remove-complaint'),onPressed:_busy?null:_delete,icon:const Icon(Icons.delete_outline),label:const Text('Remove complaint')),

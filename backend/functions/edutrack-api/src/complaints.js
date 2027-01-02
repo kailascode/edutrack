@@ -11,6 +11,14 @@ const conflict=m=>new HttpError(409,m,'COMPLAINT_CONFLICT');
 const forbidden=()=>new HttpError(403,'Complaint is not available to this account.','COMPLAINT_FORBIDDEN');
 const completeId=id=>'cc-'+sha256Hex(id).slice(0,32);
 const ownerRole=r=>['staff','student'].includes(r.owner_role);
+const expiryMillis=r=>typeof r.expires_at==='string'?Date.parse(r.expires_at):NaN;
+const expired=(r,at=Date.now())=>Number.isFinite(expiryMillis(r))&&expiryMillis(r)<=at;
+function expiryInput(value){
+  if(value===undefined||value===null)return null;
+  if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(value))throw new HttpError(400,'Choose a valid future expiry date.','COMPLAINT_EXPIRY_INVALID');
+  const when=Date.parse(value);if(!Number.isFinite(when)||when<=Date.now()||new Date(when).toISOString().slice(0,10)!==value.slice(0,10))throw new HttpError(400,'Choose a valid future expiry date.','COMPLAINT_EXPIRY_INVALID');
+  return new Date(when).toISOString();
+}
 export const isComplaintAudit=r=>r?.entity_type==='complaint'||r?.entity_type==='complaints'||String(r?.action||'').startsWith('complaint_');
 function active(caller,roles=['admin','staff','student']){
   requireRole(caller||{},roles);requirePasswordChanged(caller);
@@ -29,6 +37,7 @@ function validate(r){
 }
 export function authorizeComplaint(caller,r,write=false){
   active(caller);validate(r);
+  if(expired(r))throw new HttpError(410,'This complaint has expired.','COMPLAINT_EXPIRED');
   if(write){
     if(!['staff','student'].includes(caller.role)||r.owner_id!==caller.authUserId||r.owner_role!==caller.role||r.status!=='draft')throw forbidden();
   }else if(r.status!=='published'&&!(r.status==='draft'&&r.owner_id===caller.authUserId&&r.owner_role===caller.role))throw forbidden();
@@ -36,6 +45,7 @@ export function authorizeComplaint(caller,r,write=false){
 }
 function deleteAuthorized(caller,r,cleanupOwner=null){
   active(caller);validate(r);
+  if(cleanupOwner?.expirySweep===true){if(caller.authUserId!=='complaint-expiry-system'||!expired(r,cleanupOwner.cutoff))throw forbidden();return;}
   if(cleanupOwner&&caller.role==='admin'&&r.owner_id===cleanupOwner.authUserId&&r.owner_role===cleanupOwner.role&&!r.published_at&&['draft','deleting'].includes(r.status))return;
   if(!(r.owner_id===caller.authUserId&&r.owner_role===caller.role)&&!(caller.role==='admin'&&r.published_at&&['published','deleting'].includes(r.status)))throw forbidden();
 }
@@ -97,7 +107,7 @@ async function view(db,caller,r,t){
   // Never return Auth identifiers, profile references or original local filenames.
   const owner=r.owner_id===caller.authUserId&&r.owner_role===caller.role;
   const rows=await attachmentRows(db,r,t);
-  return {id:r.$id,body:r.body,authorRole:r.owner_role,createdAt:r.published_at||r.$createdAt,status:r.status,expectedAttachments:r.expected_attachments,
+  return {id:r.$id,body:r.body,authorRole:r.owner_role,createdAt:r.published_at||r.$createdAt,status:r.status,expectedAttachments:r.expected_attachments,expiresAt:r.expires_at??null,
     isMine:owner,canDelete:owner||(caller.role==='admin'&&!!r.published_at),attachments:rows.sort((a,b)=>complaintPosition(a.file_name)-complaintPosition(b.file_name)).map(a=>complaintAttachmentPublic(a))};
 }
 export async function handleComplaintsList(ctx,caller,body={}){
@@ -111,27 +121,37 @@ export async function handleComplaintsList(ctx,caller,body={}){
     if(!cursor||cursor.status!=='published')throw new HttpError(400,'Invalid complaint page.');
     queries.push(Query.cursorAfter(body.cursor));
   }
-  const all=await db.listRows({databaseId:DB_ID,tableId:TABLE,queries});
-  const visible=all.rows.filter(r=>r.status==='published');
-  const items=visible.slice(0,limit);
+  const items=[];let scanCursor=body.cursor??null,nextCursor=null;
+  for(let page=0;page<20;page++){
+    const pageQueries=[Query.equal('status','published'),Query.orderDesc('$createdAt'),Query.limit(limit+1),...(scanCursor?[Query.cursorAfter(scanCursor)]:[])];
+    const all=await db.listRows({databaseId:DB_ID,tableId:TABLE,queries:pageQueries});
+    if(!all.rows.length)break;
+    for(let i=0;i<all.rows.length;i++){
+      const r=all.rows[i];scanCursor=r.$id;
+      if(r.status==='published'&&!expired(r))items.push(r);
+      if(items.length===limit){nextCursor=i<all.rows.length-1||all.rows.length===limit+1?scanCursor:null;break;}
+    }
+    if(items.length===limit||all.rows.length<limit+1)break;
+    if(page===19)nextCursor=scanCursor;
+  }
   const complaints=await Promise.all(items.map(r=>view(db,caller,r)));
-  const result={complaints,nextCursor:visible.length>limit?items[items.length-1].$id:null,drafts:[]};
+  const result={complaints,nextCursor,drafts:[]};
   if(!body.cursor&&['staff','student'].includes(caller.role)){
     const privateRows=await db.listRows({databaseId:DB_ID,tableId:TABLE,queries:[Query.equal('owner_id',caller.authUserId),Query.equal('status',['draft','deleting']),Query.limit(50)]});
-    result.drafts=await Promise.all(privateRows.rows.filter(r=>r.owner_id===caller.authUserId&&r.owner_role===caller.role&&['draft','deleting'].includes(r.status)).map(r=>view(db,caller,r)));
+    result.drafts=await Promise.all(privateRows.rows.filter(r=>r.owner_id===caller.authUserId&&r.owner_role===caller.role&&['draft','deleting'].includes(r.status)&&!expired(r)).map(r=>view(db,caller,r)));
   }
   if(!body.cursor&&caller.role==='admin'){
     const pending=await db.listRows({databaseId:DB_ID,tableId:TABLE,queries:[Query.equal('status','deleting'),Query.limit(50)]});
-    result.pendingModeration=await Promise.all(pending.rows.filter(r=>r.status==='deleting'&&!!r.published_at).map(r=>view(db,caller,r)));
+    result.pendingModeration=await Promise.all(pending.rows.filter(r=>r.status==='deleting'&&!!r.published_at&&!expired(r)).map(r=>view(db,caller,r)));
   }
   return result;
 }
 export async function handleComplaintsCreate(ctx,caller,body={}){
   active(caller,['staff','student']);
   if(body.campusVisibleConsent!==true)throw new HttpError(400,'Confirm this complaint will be visible to all signed-in students, staff and administrators.','COMPLAINT_CONSENT_REQUIRED');
-  const value=text(body.body),count=body.attachmentCount??0;
+  const value=text(body.body),count=body.attachmentCount??0,expiresAt=expiryInput(body.expiresAt);
   if(!Number.isSafeInteger(count)||count<0||count>MAX_ATTACHMENTS)throw new HttpError(400,'Choose up to 5 attachments.');
-  const row=await ctx.tablesDB.createRow({...ref(TABLE,ID.unique()),permissions:[],data:{owner_id:caller.authUserId,owner_role:caller.role,body:value,status:count?'draft':'published',expected_attachments:count,published_at:count?null:new Date().toISOString()}});
+  const row=await ctx.tablesDB.createRow({...ref(TABLE,ID.unique()),permissions:[],data:{owner_id:caller.authUserId,owner_role:caller.role,body:value,status:count?'draft':'published',expected_attachments:count,published_at:count?null:new Date().toISOString(),expires_at:expiresAt}});
   await writeAuditLog(ctx.tablesDB,{actorUserId:caller.authUserId,actorRole:caller.role,action:'complaint_created',entityType:TABLE,entityId:row.$id,details:{attachmentCount:count}});
   return {complaint:await view(ctx.tablesDB,caller,row)};
 }
@@ -142,6 +162,7 @@ export async function handleComplaintsPublish(ctx,caller,body={}){
   const original=await db.getRow(ref(TABLE,body.id));
   validate(original);
   if(original.owner_id!==caller.authUserId||original.owner_role!==caller.role)throw forbidden();
+  if(expired(original))throw new HttpError(410,'This complaint has expired.','COMPLAINT_EXPIRED');
   if(original.status==='published')return {complaint:await view(db,caller,original)};
   authorizeComplaint(caller,original,true);
   const files=await attachmentRows(db,original);
@@ -200,6 +221,7 @@ async function deleteComplaintRecords(ctx,caller,ids,cleanupOwner=null){
         if(r.owner_id!==p.r.owner_id||r.owner_role!==p.r.owner_role)throw conflict('Complaint identity changed.');
         if(r.status!=='deleting')await db.updateRow({...ref(TABLE,r.$id,t),data:{status:'deleting'}});
       });
+      if(cleanupOwner?.beforeDelete)await cleanupOwner.beforeDelete(ctx,p.r);
       const current=await plan(ctx,caller,p.r.$id,cleanupOwner);
       if(current.r.status!=='deleting')throw conflict('Complaint deletion state changed.');
       for(const f of current.files){if(f.present)try{await ctx.storage.deleteFile({bucketId:BUCKET_ID,fileId:f.a.file_id});}catch(e){if(!fileMissing(e))throw e;}}
@@ -238,4 +260,14 @@ export async function cleanupPrivateComplaintDrafts(ctx,caller,authUserId,role){
     for(const r of rows){try{await deleteComplaintRecords(ctx,caller,[r.$id],{authUserId,role});}catch{/* draft remains inaccessible; private complaint audit records incomplete cleanup */}}
     if(result.total>result.rows.length)await writeAuditLog(db,{actorUserId:caller.authUserId,actorRole:'admin',action:'complaint_private_cleanup_review',entityType:TABLE});
   }catch{/* schema/provider errors must not obstruct confirmed account removal */}
+}
+
+// Only imported by the sealed, scheduled function entrypoint, never an API route.
+export async function cleanupExpiredComplaints(ctx,beforeDelete=null){
+  const cutoff=Date.now(),db=ctx.tablesDB;
+  const caller={role:'admin',isActive:true,mustChangePassword:false,authUserId:'complaint-expiry-system',profile:{$id:'complaint-expiry-system'}};
+  const result=await db.listRows({databaseId:DB_ID,tableId:TABLE,queries:[Query.isNotNull('expires_at'),Query.lessThanEqual('expires_at',new Date(cutoff).toISOString()),Query.orderAsc('expires_at'),Query.limit(20)]});
+  let deleted=0,pending=0;
+  for(const r of result.rows){if(!expired(r,cutoff))continue;try{const out=await deleteComplaintRecords(ctx,caller,[r.$id],{expirySweep:true,cutoff,beforeDelete});deleted+=out.deletedCount;}catch{pending++;}}
+  return {deleted,pending};
 }

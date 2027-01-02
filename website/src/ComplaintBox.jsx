@@ -4,7 +4,9 @@ import { execute, preparePrivateAttachments, attachPrivateFiles, downloadPrivate
 import MaterialPreview from "./MaterialPreview.jsx";
 import {
   COMPLAINT_MAX_BODY, COMPLAINT_MAX_FILES, COMPLAINT_FILE_ACCEPT, complaintView, roleLabel,
-  compactComplaintText, prepareComplaintFiles, missingComplaintSlots, completeComplaintDraft
+  compactComplaintText, prepareComplaintFiles, missingComplaintSlots, completeComplaintDraft,
+  COMPLAINT_MAX_DELETE, canSelectComplaint, ownComplaintIds, visibleComplaintSelection, deleteOwnComplaints,
+  todayIndiaDate, complaintExpiryIso, complaintExpiryLabel
 } from "./complaintBoxData";
 
 const WARNING="This is a shared campus feed, not a confidential reporting channel. Every signed-in college role can read published posts and open their attachments. Only your role (Staff or Student) is displayed by EduTrack; your text or attachments can still identify you. Do not include names, IDs, phone numbers, email addresses, private information, or identifying images/documents. For sensitive concerns, use an appropriate private college reporting channel.";
@@ -12,12 +14,40 @@ const send=execute;
 const upload=attachPrivateFiles;
 function formatDate(value){const date=new Date(value);return Number.isFinite(date.getTime())?date.toLocaleString():"Date unavailable";}
 
-export function ComplaintListView({items,onOpen,draft=false}){
-  return <div className="managed-list">{items.length?items.map(item=><button className="complaint-row" type="button" key={item.id} onClick={()=>onOpen(item.id)}>
+function ComplaintRowContent({item,draft,selectionMode}){
+  return <>
     <span className="complaint-meta"><strong>{roleLabel(item.authorRole)}</strong><span>{formatDate(item.createdAt)}</span>{item.status==="deleting"?<span>Removal pending</span>:draft&&<span>Private draft</span>}</span>
     <span className="complaint-summary">{compactComplaintText(item.body)}</span>
-    <span className="muted small-text"><Paperclip size={14}/> {item.attachments.length} attachment{item.attachments.length===1?"":"s"}{draft?` / ${item.expectedAttachments} expected`:""} · View details</span>
-  </button>):<p className="empty-cell">{draft?"No private drafts.":"No published complaints."}</p>}</div>;
+    {item.expiresAt&&<span className="muted small-text complaint-expiry">Expires {complaintExpiryLabel(item.expiresAt)} (IST)</span>}
+    <span className="muted small-text"><Paperclip size={14}/> {item.attachments.length} attachment{item.attachments.length===1?"":"s"}{draft?` / ${item.expectedAttachments} expected`:""}{!selectionMode&&" · View details"}</span>
+  </>;
+}
+
+export function ComplaintListView({items,onOpen,draft=false,selectionMode=false,selectedIds=[],onToggle,busy=false}){
+  const selected=new Set(selectedIds);
+  return <div className="managed-list">{items.length?items.map(item=>{
+    if(!selectionMode)return <button className="complaint-row" type="button" key={item.id} onClick={()=>onOpen(item.id)}><ComplaintRowContent item={item} draft={draft}/></button>;
+    if(!canSelectComplaint(item))return <div className="complaint-row complaint-select-unavailable" key={item.id} aria-disabled="true"><ComplaintRowContent item={item} draft={draft} selectionMode/></div>;
+    const checked=selected.has(item.id);
+    return <label className={"complaint-row complaint-select-row"+(checked?" is-selected":"")} key={item.id}>
+      <input type="checkbox" aria-label={`Select complaint: ${compactComplaintText(item.body)}`} checked={checked} disabled={busy||(!checked&&selected.size>=COMPLAINT_MAX_DELETE)} onChange={()=>onToggle?.(item.id)}/>
+      <span className="complaint-select-content"><ComplaintRowContent item={item} draft={draft} selectionMode/></span>
+    </label>;
+  }):<p className="empty-cell">{draft?"No private drafts.":"No published complaints."}</p>}</div>;
+}
+
+export function ComplaintSelectionToolbar({active,eligibleCount,selectedCount,busy,onStart,onSelectAll,onCancel,onDelete}){
+  return <div className="complaint-selection-toolbar">
+    {!active?<button type="button" className="secondary" disabled={busy||!eligibleCount} onClick={onStart}>Select</button>:
+      <>
+        <p className="muted small-text">Select your own complaints only. {selectedCount} of {COMPLAINT_MAX_DELETE} selected.</p>
+        <div className="complaint-selection-actions">
+          <button type="button" className="secondary" disabled={busy||!eligibleCount} onClick={onSelectAll}>Select all mine</button>
+          <button type="button" className="secondary" disabled={busy} onClick={onCancel}>Cancel</button>
+          <button type="button" className="danger-button" disabled={busy||!selectedCount} onClick={onDelete}><Trash2 size={16}/> Delete selected ({selectedCount})</button>
+        </div>
+      </>}
+  </div>;
 }
 
 function Progress({progress}){
@@ -34,6 +64,7 @@ export function ComplaintDetails({item,busy,progress,message,error,onClose,onDel
   return <div className="modal-backdrop"><section className="modal-card complaint-detail" role="dialog" aria-modal="true" aria-labelledby="complaint-detail-title">
     <div className="modal-header"><h2 id="complaint-detail-title">{item.status==="deleting"?"Removal pending":item.status==="draft"?"Private draft":"Complaint details"}</h2><button type="button" className="icon-button" aria-label="Close details" disabled={busy} onClick={onClose}><X/></button></div>
     <p className="muted small-text"><strong>{roleLabel(item.authorRole)}</strong> · {formatDate(item.createdAt)}</p>
+    {item.expiresAt&&<p className="muted small-text complaint-expiry">Expires {complaintExpiryLabel(item.expiresAt)} (IST)</p>}
     <p className="complaint-body">{item.body}</p>
     <h3>Attachments ({item.attachments.length})</h3>
     {item.attachments.length===0&&<p className="muted">No uploaded attachments.</p>}
@@ -71,7 +102,7 @@ export function ComplaintFeedHeader({canPost,busy,loading,onRefresh,onNewComplai
   </div>;
 }
 
-export function ComplaintComposerDialog({body,onBody,files,onFiles,consent,onConsent,busy,error,progress,onSubmit,onCancel,inputRef}){
+export function ComplaintComposerDialog({body,onBody,expiryDate="",onExpiryDate,files,onFiles,consent,onConsent,busy,error,progress,onSubmit,onCancel,inputRef}){
   const dialogRef=useRef(null);
   useEffect(()=>{
     const dialog=dialogRef.current;
@@ -85,6 +116,9 @@ export function ComplaintComposerDialog({body,onBody,files,onFiles,consent,onCon
       <label htmlFor="complaint-body">Your complaint</label>
       <textarea id="complaint-body" rows={5} value={body} disabled={busy} maxLength={COMPLAINT_MAX_BODY} onChange={e=>onBody(e.target.value)} placeholder="Describe the campus issue without private or identifying information." required/>
       <span className="muted small-text">{body.length} / {COMPLAINT_MAX_BODY}</span>
+      <label htmlFor="complaint-expiry-date">Expiry date (required)</label>
+      <input id="complaint-expiry-date" type="date" value={expiryDate} min={todayIndiaDate()} required disabled={busy} onChange={e=>onExpiryDate(e.target.value)}/>
+      <p className="muted small-text">The complaint expires at the end of this date in India (IST); its contents and attachments are then removed automatically.</p>
       <label className="secondary complaint-file-label"><Paperclip size={16}/> Attach media / files (optional)
         <input ref={inputRef} type="file" multiple accept={COMPLAINT_FILE_ACCEPT} disabled={busy} onChange={e=>onFiles(e.target)}/>
       </label>
@@ -95,7 +129,7 @@ export function ComplaintComposerDialog({body,onBody,files,onFiles,consent,onCon
       <Progress progress={progress}/>
       <div className="modal-actions">
         <button type="button" className="secondary" disabled={busy} onClick={onCancel}>Cancel</button>
-        <button type="submit" className="primary" disabled={busy||!consent||!body.trim()}>{busy?"Working...":"Post complaint"}</button>
+        <button type="submit" className="primary" disabled={busy||!consent||!body.trim()||!expiryDate}>{busy?"Working...":"Post complaint"}</button>
       </div>
     </form>
   </dialog>;
@@ -105,10 +139,11 @@ export default function ComplaintBox({role}){
   const canPost=role==="Staff"||role==="Student";
   const [items,setItems]=useState([]), [drafts,setDrafts]=useState([]),[pendingModeration,setPendingModeration]=useState([]);
   const [cursor,setCursor]=useState(null),[revision,setRevision]=useState(0),[loading,setLoading]=useState(true);
-  const [busy,setBusy]=useState(false),[body,setBody]=useState(""),[files,setFiles]=useState([]),[consent,setConsent]=useState(false);
+  const [busy,setBusy]=useState(false),[body,setBody]=useState(""),[expiryDate,setExpiryDate]=useState(""),[files,setFiles]=useState([]),[consent,setConsent]=useState(false);
   const [error,setError]=useState(""),[message,setMessage]=useState(""),[progress,setProgress]=useState(null);
   const [selected,setSelected]=useState(null),[previewFile,setPreviewFile]=useState(null);
   const [composerOpen,setComposerOpen]=useState(false),[showDrafts,setShowDrafts]=useState(false),[uncertainCreation,setUncertainCreation]=useState(false);
+  const [selectionMode,setSelectionMode]=useState(false),[selectedIds,setSelectedIds]=useState([]);
   const inputRef=useRef(null),operationRef=useRef(false),requestId=useRef(0);
 
   useEffect(()=>{
@@ -123,7 +158,28 @@ export default function ComplaintBox({role}){
     return ()=>{cancelled=true;};
   },[revision]);
 
-  function refresh(){setLoading(true);setError("");setRevision(n=>n+1);}
+  const selectionRows=showDrafts?[...items,...drafts]:items;
+  const eligibleIds=ownComplaintIds(selectionRows);
+  const selectedVisible=visibleComplaintSelection(selectedIds,selectionRows);
+  function clearSelection(){setSelectionMode(false);setSelectedIds([]);}
+  function startSelection(){
+    if(!canPost||operationRef.current||!eligibleIds.length)return;
+    setSelected(null);setSelectedIds([]);setSelectionMode(true);
+  }
+  function toggleSelection(id){
+    if(!canPost||!selectionMode||operationRef.current||!eligibleIds.includes(id))return;
+    setSelectedIds(old=>{
+      const current=visibleComplaintSelection(old,selectionRows);
+      if(current.includes(id))return current.filter(value=>value!==id);
+      return current.length<COMPLAINT_MAX_DELETE?[...current,id]:current;
+    });
+  }
+  function selectAllMine(){if(canPost&&selectionMode&&!operationRef.current)setSelectedIds(eligibleIds.slice(0,COMPLAINT_MAX_DELETE));}
+  function toggleDrafts(){
+    if(showDrafts)setSelectedIds(old=>visibleComplaintSelection(old,items));
+    setShowDrafts(value=>!value);
+  }
+  function refresh(){clearSelection();setLoading(true);setError("");setRevision(n=>n+1);}
   async function loadMore(){
     if(!cursor||loading||operationRef.current)return;
     setLoading(true);setError("");
@@ -142,18 +198,19 @@ export default function ComplaintBox({role}){
     operationRef.current=true;setBusy(true);setError("");setMessage("");return true;
   }
   function end(){operationRef.current=false;setBusy(false);setProgress(null);}
-  function clearForm(){setBody("");setFiles([]);setConsent(false);if(inputRef.current)inputRef.current.value="";}
+  function clearForm(){setBody("");setExpiryDate("");setFiles([]);setConsent(false);if(inputRef.current)inputRef.current.value="";}
 
   function openComposer(){
     if(!canPost||operationRef.current)return;
-    setSelected(null);setError(uncertainCreation?"A previous post was not confirmed. Check the campus feed or private drafts before retrying.":"");setComposerOpen(true);
+    clearSelection();setSelected(null);setError(uncertainCreation?"A previous post was not confirmed. Check the campus feed or private drafts before retrying.":"");setComposerOpen(true);
   }
   function cancelComposer(){
     if(operationRef.current)return;
-    if((body.trim()||files.length||consent)&&!window.confirm("Discard this unsent complaint and selected files?"))return;
+    if((body.trim()||expiryDate||files.length||consent)&&!window.confirm("Discard this unsent complaint and selected files?"))return;
     clearForm();setUncertainCreation(false);setError("");setComposerOpen(false);
   }
   function editComposerBody(value){setBody(value);setConsent(false);}
+  function editComposerExpiry(value){setExpiryDate(value);setConsent(false);}
   function selectComposerFiles(input){
     setConsent(false);
     const next=Array.from(input.files||[]);
@@ -164,15 +221,16 @@ export default function ComplaintBox({role}){
   async function post(event){
     event.preventDefault();
     const text=body.trim();
-    if(!canPost||!consent||!text||text.length>COMPLAINT_MAX_BODY||files.length>COMPLAINT_MAX_FILES||operationRef.current)return;
+    if(!canPost||!consent||!text||!expiryDate||text.length>COMPLAINT_MAX_BODY||files.length>COMPLAINT_MAX_FILES||operationRef.current)return;
     if(uncertainCreation&&!window.confirm("The earlier post may already exist. Have you checked the campus feed and private drafts before retrying?"))return;
     if(!begin())return;
     let created=false,creationAttempted=false;
     try{
       setProgress({phase:"Preparing",percent:null});
+      const expiresAt=complaintExpiryIso(expiryDate);
       const prepared=await preparePrivateAttachments(prepareComplaintFiles(files),"complaint");
       creationAttempted=true;
-      const response=await send("complaints.create",{body:text,campusVisibleConsent:true,attachmentCount:prepared.length},true);
+      const response=await send("complaints.create",{body:text,campusVisibleConsent:true,attachmentCount:prepared.length,expiresAt},true);
       const complaint=complaintView(response.complaint);created=true;setUncertainCreation(false);clearForm();
       if(complaint.status==="published"&&prepared.length===0)setMessage("Complaint published to the campus feed.");
       else{
@@ -207,7 +265,7 @@ export default function ComplaintBox({role}){
     finally{end();}
   }
   async function remove(item){
-    if(!item.canDelete||operationRef.current||!window.confirm("Remove this complaint and its attachments? A published complaint will disappear for everyone.")||!begin())return;
+    if(!item.canDelete||(canPost&&!item.isMine)||operationRef.current||!window.confirm("Remove this complaint and its attachments? A published complaint will disappear for everyone.")||!begin())return;
     try{
       const result=await send("complaints.delete",{ids:[item.id]},true);
       if(result?.deletedCount!==1)throw new Error("Removal was not confirmed.");
@@ -215,6 +273,24 @@ export default function ComplaintBox({role}){
       setMessage("Complaint removed.");refresh();
     }catch(e){if(e?.code!=="MUTATION_CANCELLED"){setMessage("Removal was not confirmed. Refresh and check before retrying. "+e.message);refresh();}}
     finally{end();}
+  }
+  async function removeSelected(){
+    if(!canPost||!selectionMode||operationRef.current||!selectedVisible.length)return;
+    if(!window.confirm("Remove "+selectedVisible.length+" of your complaints and their attachments? Published complaints will disappear for everyone.")||!begin())return;
+    try{
+      const ids=await deleteOwnComplaints(send,selectedVisible,selectionRows);
+      const removed=new Set(ids);
+      setItems(old=>old.filter(row=>!removed.has(row.id)));
+      setDrafts(old=>old.filter(row=>!removed.has(row.id)));
+      setSelected(null);
+      setMessage(ids.length===1?"Complaint removed.":ids.length+" complaints removed.");
+      refresh();
+    }catch(e){
+      if(e?.code!=="MUTATION_CANCELLED"){
+        setMessage("Removal of the selection was not confirmed. Refresh and check before retrying. "+e.message);
+        refresh();
+      }
+    }finally{end();}
   }
   async function download(file){
     if(!begin())return;
@@ -230,17 +306,18 @@ export default function ComplaintBox({role}){
     {message&&<p role="status" style={{overflowWrap:"anywhere"}}>{message}</p>}
     {!composerOpen&&<Progress progress={progress}/>}
     {canPost&&drafts.length>0&&<div className="complaint-draft-list">
-      <button type="button" className="secondary" aria-expanded={showDrafts} onClick={()=>setShowDrafts(value=>!value)}>Your private drafts and pending removals ({drafts.length})</button>
-      {showDrafts&&<ComplaintListView items={drafts} onOpen={setSelected} draft/>}
+      <button type="button" className="secondary" aria-expanded={showDrafts} onClick={toggleDrafts}>Your private drafts and pending removals ({drafts.length})</button>
+      {showDrafts&&<ComplaintListView items={drafts} onOpen={setSelected} draft selectionMode={selectionMode} selectedIds={selectedVisible} onToggle={toggleSelection} busy={busy}/>}
     </div>}
     {role==="Admin"&&pendingModeration.length>0&&<><h3>Pending moderation removals</h3><ComplaintListView items={pendingModeration} onOpen={setSelected}/></>}
     <h3>Campus feed</h3>
+    {canPost&&<ComplaintSelectionToolbar active={selectionMode} eligibleCount={eligibleIds.length} selectedCount={selectedVisible.length} busy={busy||loading} onStart={startSelection} onSelectAll={selectAllMine} onCancel={clearSelection} onDelete={removeSelected}/>}
     <p className="muted small-text complaint-feed-note">Visible to signed-in campus roles · Not confidential</p>
     {loading&&<p role="status">Loading complaints...</p>}
-    <ComplaintListView items={items} onOpen={setSelected}/>
+    <ComplaintListView items={items} onOpen={setSelected} selectionMode={canPost&&selectionMode} selectedIds={selectedVisible} onToggle={toggleSelection} busy={busy}/>
     {cursor&&<button type="button" className="secondary" disabled={loading||busy} onClick={loadMore}>Load more</button>}
-    {canPost&&composerOpen&&<ComplaintComposerDialog body={body} onBody={editComposerBody} files={files} onFiles={selectComposerFiles} consent={consent} onConsent={setConsent} busy={busy} error={error} progress={progress} onSubmit={post} onCancel={cancelComposer} inputRef={inputRef}/>}
-    {detail&&<ComplaintDetails key={detail.id+":"+detail.status+":"+detail.attachments.length} item={detail} busy={busy} progress={progress} message={message} error={error} onClose={()=>setSelected(null)} onDelete={remove} onPreview={setPreviewFile} onDownload={download} onResume={resume}/>}
+    {canPost&&composerOpen&&<ComplaintComposerDialog body={body} onBody={editComposerBody} expiryDate={expiryDate} onExpiryDate={editComposerExpiry} files={files} onFiles={selectComposerFiles} consent={consent} onConsent={setConsent} busy={busy} error={error} progress={progress} onSubmit={post} onCancel={cancelComposer} inputRef={inputRef}/>}
+    {detail&&<ComplaintDetails key={detail.id+":"+detail.status+":"+detail.attachments.length} item={{...detail,canDelete:detail.canDelete&&(!canPost||detail.isMine)}} busy={busy} progress={progress} message={message} error={error} onClose={()=>setSelected(null)} onDelete={remove} onPreview={setPreviewFile} onDownload={download} onResume={resume}/>}
     {previewFile&&<MaterialPreview key={previewFile.attachmentId} file={previewFile} onClose={()=>setPreviewFile(null)}/>}
   </section>;
 }
