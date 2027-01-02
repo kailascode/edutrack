@@ -37,6 +37,7 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
 
   final List<_StaffClass> _classes = [];
   bool _loadingStaff = false;
+  Future<void> _inboxTail = Future.value();
   final List<_Assignment> _assignments = [];
   final List<_Notice> _notices = [];
   final List<_Material> _materials = [];
@@ -49,6 +50,25 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
     super.initState();
     _currentPassword = widget.initialPassword;
     _loadStaffData();
+    _reloadNotifications();
+  }
+
+  Future<void> _reloadNotifications() {
+    // Serialize inbox reads so a pre-delete response cannot restore stale rows.
+    final next = _inboxTail.then((_) async {
+      if (!mounted) return;
+      try {
+        final result = await EduTrackApi.instance.request('notifications.list');
+        var rows = _maps(result['notifications']);
+        if (_navigationIndex == 1) rows = await readVisibleNotifications(rows);
+        if (!mounted) return;
+        setState(() {
+          _notifications..clear()..addAll(rows.where((r)=>_str(r,r'$id').isNotEmpty).map((r)=>_StaffNotification(_str(r,'message'),_dateValue(r[r'$createdAt']),_str(r,r'$id'),r['is_read']!=false)));
+        });
+      } catch(e) { if(mounted) _showMessage(context,'Could not sync notifications: $e'); }
+    });
+    _inboxTail=next;
+    return next;
   }
 
   Future<void> _loadStaffData() async {
@@ -58,7 +78,7 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
       final api = EduTrackApi.instance;
       final responses = await Future.wait([
         api.request('staff.classes.list'), api.request('staff.assignments.list'), api.request('staff.notices.list'),
-        api.request('staff.materials.list'), api.request('notifications.list'),
+        api.request('staff.materials.list'),
       ]);
       final rows = _maps(responses[0]['classes']);
       final classes = rows.map((r) {
@@ -75,18 +95,15 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
         );
       }).toList();
       final names = {for(final c in classes) c.id:c.name};
-      var notificationRows=_maps(responses[4]['notifications']);
-      if(_navigationIndex==1)notificationRows=await readVisibleNotifications(notificationRows);
       if (!mounted) return;
       setState(() {
         _classes..clear()..addAll(classes);
         _assignments..clear()..addAll(_maps(responses[1]['assignments']).map((r)=>_Assignment(
           id: _str(r,r'$id'), title:_str(r,'title'), description:_str(r,'description'), className:names[_str(r,'class_id')] ?? '', deadline:_dateValue(r['due_date']), reminderDays:(r['reminder_days'] as num?)?.toInt() ?? 3, attachments:_remoteFiles(r['attachments']))));
         _notices..clear()..addAll(_maps(responses[2]['notices']).map((r)=>_Notice(
-          id:_str(r,r'$id'), title:_str(r,'title'), description:_str(r,'content'), className:names[_str(r,'class_id')] ?? '', createdAt:_dateValue(r[r'$createdAt']), attachments:_remoteFiles(r['attachments']))));
+          id:_str(r,r'$id'), title:_str(r,'title'), description:_str(r,'content'), className:names[_str(r,'class_id')] ?? '', createdAt:_dateValue(r[r'$createdAt']), attachments:_remoteFiles(r['attachments']), canManage:r['canManage']!=false, publisherRole:_str(r,'publisherRole'), audience:_str(r,'audience'))));
         _materials..clear()..addAll(_maps(responses[3]['materials']).map((r)=>_Material(
           id:_str(r,r'$id'), title:_str(r,'title'), className:names[_str(r,'class_id')] ?? '', attachments:_remoteFiles(r['attachments']))));
-        _notifications..clear()..addAll(notificationRows.map((r)=>_StaffNotification(_str(r,'message'),_dateValue(r[r'$createdAt']),_str(r,r'$id'),r['is_read']!=false)));
       });
     } catch (e) { if (mounted) _showMessage(context,'Could not sync staff database: $e'); }
     finally { _loadingStaff = false; }
@@ -113,9 +130,7 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
   }
 
   void _addNotification(String message) {
-    setState(() {
-      _notifications.insert(0, _StaffNotification(message, DateTime.now()));
-    });
+    _reloadNotifications();
   }
 
   Future<void> _openPage(Widget page) async {
@@ -164,7 +179,7 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
       _buildHome(),
       _NotificationsPage(
         notifications: _notifications,
-        refresh: _loadStaffData,
+        refresh: _reloadNotifications,
       ),
       _MaterialsPage(
         classes: _classes,
@@ -199,6 +214,7 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
         onDestinationSelected: (index) {
           setState(() => _navigationIndex = index);
           _loadStaffData();
+          _reloadNotifications();
         },
         backgroundColor: Colors.white,
         indicatorColor: staffBlue.withValues(alpha: 0.12),
@@ -258,7 +274,7 @@ class _StaffWorkspaceScreenState extends State<StaffWorkspaceScreen> {
               ),
             ),
             IconButton(
-              onPressed: () {setState(() => _navigationIndex = 1);_loadStaffData();},
+              onPressed: () {setState(() => _navigationIndex = 1);_reloadNotifications();},
               icon: Badge.count(count:_unreadNotifications,isLabelVisible:_unreadNotifications>0,child:const Icon(Icons.notifications_none_rounded,color:staffBlue,size:27)),
             ),
           ],
@@ -1037,7 +1053,7 @@ class _NoticesPageState extends State<_NoticesPage> {
   bool _selectionMode = false;
 
   Future<void> _deleteItems(List<_Notice> items) async {
-    if(items.isEmpty || items.any((item)=>item.id.isEmpty)) { _showMessage(context,'Select synced notices first.'); return; }
+    if(items.isEmpty || items.any((item)=>item.id.isEmpty||!item.canManage)) { _showMessage(context,'Select synced notices first.'); return; }
     if(!await widget.confirmPassword() || !mounted)return;
     try {
       final api=EduTrackApi.instance;
@@ -1055,8 +1071,9 @@ class _NoticesPageState extends State<_NoticesPage> {
         .where((c) => c.name.toLowerCase().contains(_search.toLowerCase()))
         .toList();
     final items = widget.notices
-        .where((n) => _selectedClass == null || n.className == _selectedClass)
+        .where((n) => _selectedClass == null || n.className == _selectedClass || (!n.canManage && n.className.isEmpty))
         .toList();
+    final manageable=items.where((item)=>item.canManage).toList();
 
     return _pageScaffold(
       title: 'Notices',
@@ -1093,16 +1110,16 @@ class _NoticesPageState extends State<_NoticesPage> {
           _selectionBar(
             selectionMode: _selectionMode,
             selectedCount: _selected.length,
-            totalCount: items.length,
+            totalCount: manageable.length,
             onToggle: () => setState(() {
               _selectionMode = !_selectionMode;
               _selected.clear();
             }),
             onSelectAll: () => setState(() {
-              if (_selected.length == items.length) {
+              if (_selected.length == manageable.length) {
                 _selected.clear();
               } else {
-                _selected.addAll(items);
+                _selected.addAll(manageable);
               }
             }),
             onDelete: () => _deleteItems(_selected.toList()),
@@ -1112,7 +1129,7 @@ class _NoticesPageState extends State<_NoticesPage> {
             const _EmptyState(
               icon: Icons.campaign_outlined,
               title: 'No notices found',
-              message: 'Select a class and publish a notice.',
+              message: 'Published notices will appear here.',
             )
           else
             ...items.map((item) {
@@ -1128,18 +1145,18 @@ class _NoticesPageState extends State<_NoticesPage> {
                   ),
                 ),
                 child: ListTile(
-                  onLongPress: () => setState(() {
+                  onLongPress: !item.canManage ? null : () => setState(() {
                     _selectionMode = true;
                     _selected.add(item);
                   }),
-                  onTap: _selectionMode
+                  onTap: _selectionMode && item.canManage
                       ? () => setState(() {
                           selected
                               ? _selected.remove(item)
                               : _selected.add(item);
                         })
                       : null,
-                  leading: _selectionMode
+                  leading: _selectionMode && item.canManage
                       ? Checkbox(
                           value: selected,
                           activeColor: staffBlue,
@@ -1164,13 +1181,13 @@ class _NoticesPageState extends State<_NoticesPage> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Class ${item.className}\n${item.description}\n${widget.date(item.createdAt)}',
+                        '${item.canManage ? 'Class '+item.className : (item.publisherRole=='admin'?'Admin notice':'Received notice')+ (item.className.isNotEmpty?' · Class '+item.className:' · '+(item.audience=='department'?'Department':item.audience=='staff'?'Staff':'College-wide'))}\n${item.description}\n${widget.date(item.createdAt)}',
                       ),
                       _attachmentList(item.attachments),
                     ],
                   ),
                   isThreeLine: true,
-                  trailing: _selectionMode
+                  trailing: _selectionMode || !item.canManage
                       ? null
                       : IconButton(
                           icon: const Icon(
@@ -1953,51 +1970,44 @@ class _NotificationsPage extends StatefulWidget {
 }
 
 class _NotificationsPageState extends State<_NotificationsPage> {
-  final Set<_StaffNotification> _selected = {};
+  final Set<String> _selected = {};
   final Set<String> _deletedIds = {};
-  bool _selectionMode = false;
   bool _deleting = false;
 
-  Future<void> _deleteItems(List<_StaffNotification> items) async {
+  Future<void> _deleteItems(List<String> ids) async {
     if(_deleting)return;
-    if(items.isEmpty||items.any((item)=>item.id.isEmpty)){_showMessage(context,'Select synced notifications.');return;}
+    if(ids.isEmpty||ids.any((id)=>id.isEmpty)){_showMessage(context,'Select synced notifications.');return;}
     setState(()=>_deleting=true);
     try {
-      final ids=items.map((item)=>item.id).toList();
       if(!await deletePersonalNotifications(context,ids)||!mounted)return;
-      setState((){_deletedIds.addAll(ids);widget.notifications.removeWhere((item)=>ids.contains(item.id));_selected.clear();_selectionMode=false;});
+      setState((){_deletedIds.addAll(ids);widget.notifications.removeWhere((item)=>ids.contains(item.id));_selected.clear();});
       _showMessage(context,'Notifications deleted.');
       await widget.refresh();
-    } catch(e){if(mounted){await widget.refresh();if(mounted){setState((){_selected.clear();_selectionMode=false;});_showMessage(context,'Could not delete notifications: $e');}}}
+    } catch(e){if(mounted){await widget.refresh();if(mounted){setState((){_selected.clear();});_showMessage(context,'Could not delete notifications: $e');}}}
     finally {if(mounted)setState(()=>_deleting=false);}
   }
 
   @override
   Widget build(BuildContext context) {
-    final items = widget.notifications.where((item)=>!_deletedIds.contains(item.id)).toList();
+    final items = widget.notifications.where((item)=>item.id.isNotEmpty&&!_deletedIds.contains(item.id)).toList();
+    final visibleIds=items.map((item)=>item.id).toSet();
+    final selectedIds=_selected.intersection(visibleIds);
 
     return _pageScaffold(
       title: 'Notifications',
       child: ListView(
         padding: const EdgeInsets.all(18),
         children: [
-          _selectionBar(
-            selectionMode: _selectionMode,
-            selectedCount: _selected.length,
-            totalCount: items.length,
-            onToggle: () => setState(() {
-              _selectionMode = !_selectionMode;
+          if(items.isNotEmpty) Wrap(spacing:8,runSpacing:4,crossAxisAlignment:WrapCrossAlignment.center,children:[
+            OutlinedButton(onPressed:_deleting?null:()=>setState((){
               _selected.clear();
-            }),
-            onSelectAll: () => setState(() {
-              if (_selected.length == items.length) {
-                _selected.clear();
-              } else {
-                _selected.addAll(items);
-              }
-            }),
-            onDelete: () => _deleteItems(_selected.toList()),
-          ),
+              if(selectedIds.length!=visibleIds.length)_selected.addAll(visibleIds);
+            }),child:const Text('Select All')),
+            OutlinedButton(onPressed:_deleting||selectedIds.isEmpty?null:()=>setState(()=>_selected.clear()),child:const Text('Cancel Selection')),
+            FilledButton.icon(onPressed:_deleting||selectedIds.isEmpty?null:()=>_deleteItems(selectedIds.toList()),icon:const Icon(Icons.delete_outline),label:const Text('Delete Selected')),
+            if(selectedIds.isNotEmpty)Text('${selectedIds.length} selected'),
+          ]),
+          if(_deleting)const Padding(padding:EdgeInsets.symmetric(vertical:8),child:Text('Confirming notification deletion…',style:TextStyle(color:staffMuted))),
           if (items.isEmpty)
             const _EmptyState(
               icon: Icons.notifications_none,
@@ -2006,7 +2016,7 @@ class _NotificationsPageState extends State<_NotificationsPage> {
             )
           else
             ...items.map((item) {
-              final selected = _selected.contains(item);
+              final selected = selectedIds.contains(item.id);
               return Card(
                 elevation: 0,
                 color: Colors.white,
@@ -2018,43 +2028,35 @@ class _NotificationsPageState extends State<_NotificationsPage> {
                   ),
                 ),
                 child: ListTile(
-                  onLongPress: () => setState(() {
-                    _selectionMode = true;
-                    _selected.add(item);
+                  onLongPress: _deleting?null:() => setState(() {
+                    _selected.add(item.id);
                   }),
-                  onTap: _selectionMode
+                  onTap: !_deleting
                       ? () => setState(() {
                           selected
-                              ? _selected.remove(item)
-                              : _selected.add(item);
+                              ? _selected.remove(item.id)
+                              : _selected.add(item.id);
                         })
                       : null,
-                  leading: _selectionMode
-                      ? Checkbox(
+                  leading: Checkbox(
                           value: selected,
                           activeColor: staffBlue,
-                          onChanged: (_) => setState(() {
+                          onChanged: _deleting?null:(_) => setState(() {
                             selected
-                                ? _selected.remove(item)
-                                : _selected.add(item);
+                                ? _selected.remove(item.id)
+                                : _selected.add(item.id);
                           }),
-                        )
-                      : const Icon(
-                          Icons.notifications_active_outlined,
-                          color: staffBlue,
                         ),
                   title: Text(item.message),
                   subtitle: Text(
                     'EduTrack ΓÇó ${_formatDateTime(item.createdAt)}',
                   ),
-                  trailing: _selectionMode
-                      ? null
-                      : IconButton(
+                  trailing: IconButton(tooltip:'Delete Notification',
                           icon: const Icon(
                             Icons.delete_outline,
                             color: Colors.redAccent,
                           ),
-                          onPressed: () => _deleteItems([item]),
+                          onPressed: _deleting?null:() => _deleteItems([item.id]),
                         ),
                 ),
               );
@@ -2866,9 +2868,14 @@ class _Notice {
   final String className;
   final DateTime createdAt;
   final List<PlatformFile> attachments;
+  final bool canManage;
+  final String publisherRole, audience;
 
   _Notice({
     this.id = '',
+    this.canManage = true,
+    this.publisherRole = 'staff',
+    this.audience = 'class',
     required this.title,
     required this.description,
     required this.className,

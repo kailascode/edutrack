@@ -1,4 +1,6 @@
 import { ID, Query } from 'node-appwrite';
+import { stageAdminNoticePublication } from './admin-notice-notifications.js';
+import { academicPublicationTransaction } from './academic-notifications.js';
 import { isComplaintAudit } from './complaints.js';
 import { deleteNotices, updateNoticeSafely } from './notice-mutations.js';
 import {
@@ -927,9 +929,10 @@ export async function handleAdminNoticeSave(ctx, caller, body) {
   let row;
   if (id) {
     const existing=await tablesDB.getRow({databaseId:DB_ID,tableId:'notices',rowId:id});
-    row=await updateNoticeSafely(ctx,caller,existing,{title,content,audience,class_id:classId,department_id:departmentId,is_published:isPublished,expires_at:expiresAt});
+    row=await updateNoticeSafely(ctx,caller,existing,{title,content,audience,class_id:classId,department_id:departmentId,is_published:isPublished,expires_at:expiresAt},async (saved,t)=>{if(existing.is_published!==true&&isPublished)await stageAdminNoticePublication(tablesDB,caller,saved,t);});
   } else {
-    row = await tablesDB.createRow({
+    row = await academicPublicationTransaction(tablesDB,async transactionId=>{
+    const saved=await tablesDB.createRow({
       databaseId: DB_ID,
       tableId: 'notices',
       rowId: ID.unique(),
@@ -943,7 +946,10 @@ export async function handleAdminNoticeSave(ctx, caller, body) {
         is_published: isPublished,
         expires_at: expiresAt,
       },
-      permissions: [],
+      permissions: [],transactionId,
+    });
+    if(isPublished)await stageAdminNoticePublication(tablesDB,caller,saved,transactionId);
+    return saved;
     });
   }
 

@@ -1,5 +1,6 @@
 import { academicPublicationTransaction, stageAcademicPublication, deliverAcademicPublication } from './academic-notifications.js';
 import { verifyMutationPassword } from './mutation-password.js';
+import { noticeVisibleTo } from './admin-notice-notifications.js';
 import { deleteNotices, updateNoticeSafely } from './notice-mutations.js';
 import { ID, Query } from 'node-appwrite';
 import { staffSelectedRows } from './staff-class-selection.js';
@@ -475,20 +476,16 @@ export async function handleStaffGradeSubmission(ctx, caller, body) {
 
 export async function handleStaffNoticesList(ctx, caller) {
   assertStaff(caller);
-  const rows = await listAllRows(ctx.tablesDB, 'notices', [
-    Query.equal('published_by', caller.authUserId),
-    Query.orderDesc('$createdAt'),
+  const db=ctx.tablesDB;
+  const [own,published,admins]=await Promise.all([
+    listAllRows(db,'notices',[Query.equal('published_by',caller.authUserId),Query.orderDesc('$createdAt')]),
+    listAllRows(db,'notices',[Query.equal('is_published',true),Query.orderDesc('$createdAt')]),
+    listAllRows(db,'admins')
   ]);
-  const withFiles = await Promise.all(
-    rows.map(async n => {
-      const files = await listAllRows(ctx.tablesDB, 'file_attachments', [
-        Query.equal('entity_type', 'notice'),
-        Query.equal('entity_id', n.$id),
-      ]);
-      return { ...n, attachments: files };
-    })
-  );
-  return { notices: withFiles };
+  const adminIds=new Set(admins.map(a=>a.auth_user_id).filter(Boolean)),rows=new Map(own.map(n=>[n.$id,{...n,canManage:true,publisherRole:'staff'}]));
+  for(const n of published)if(!rows.has(n.$id)&&adminIds.has(n.published_by)&&await noticeVisibleTo(db,n,'staff',caller.profile))rows.set(n.$id,{...n,canManage:false,publisherRole:'admin'});
+  const withFiles=await Promise.all([...rows.values()].sort((a,b)=>String(b.$createdAt).localeCompare(String(a.$createdAt))).map(async n=>({...n,attachments:await listAllRows(db,'file_attachments',[Query.equal('entity_type','notice'),Query.equal('entity_id',n.$id)])})));
+  return {notices:withFiles};
 }
 
 export async function handleStaffNoticeSave(ctx, caller, body) {

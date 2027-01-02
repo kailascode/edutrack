@@ -201,6 +201,37 @@ export function createEduTrackSessionClient({ account, rawExecute, promptPasswor
       }
     );
   }
+  async function deleteNotifications(ids) {
+    if (!Array.isArray(ids) || !ids.length || new Set(ids).size !== ids.length ||
+        ids.some(id => typeof id !== "string" || !id.trim() || id.length > 36)) {
+      throw new Error("Select valid, distinct notifications.");
+    }
+    const expected = boundAccount;
+    const selected = [...ids];
+    let confirmation = null;
+    let deletedCount = 0;
+    try {
+      for (let offset = 0; offset < selected.length; offset += 20) {
+        const batch = selected.slice(offset, offset + 20);
+        const run = payload => authenticatedRaw("notifications.delete", payload, expected);
+        const result = offset === 0
+          ? await executeWithMutationConfirmation(run, {ids:batch}, async () => {
+              await verify(expected);
+              confirmation = await promptPassword(() => verify(expected));
+              return confirmation;
+            })
+          : await run({ids:batch, ...(confirmation ? {confirmPassword:confirmation} : {})});
+        if (result?.deletedCount !== batch.length) throw new Error("The server did not confirm the entire batch.");
+        deletedCount += result.deletedCount;
+      }
+      return {deletedCount};
+    } catch(error) {
+      if (error?.code === "MUTATION_CANCELLED" && deletedCount === 0) throw error;
+      throw new Error(`${deletedCount} notification(s) confirmed deleted. The rest may remain; refresh and review before retrying. ${error.message}`, {cause:error});
+    } finally {
+      confirmation = null; // Never persist or reuse a password beyond this one explicit selection.
+    }
+  }
   async function readProfile(expected) {
     const result = await authenticatedRaw("auth.me", {}, expected);
     if (result?.profile?.authUserId !== expected.id) throw invalidate(expected);
@@ -292,7 +323,7 @@ export function createEduTrackSessionClient({ account, rawExecute, promptPasswor
       if(logoutError) throw logoutError;
     } finally { clear(expected); }
   }
-  return { execute, login, restore, logout };
+  return { execute, deleteNotifications, login, restore, logout };
 }
 
 const sessionClient = createEduTrackSessionClient({
@@ -307,6 +338,10 @@ const sessionClient = createEduTrackSessionClient({
 
 export function execute(action, payload = {}, authenticated = false) {
   return sessionClient.execute(action, payload, authenticated);
+}
+
+export function deleteNotificationBatches(ids) {
+  return sessionClient.deleteNotifications(ids);
 }
 
 export function loginWithId(loginId, password, expectedRole) {

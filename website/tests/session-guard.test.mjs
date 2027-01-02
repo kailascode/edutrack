@@ -171,3 +171,51 @@ test('Web client binds the authenticated account to the page and never revokes a
     });
   } finally { await vite.close(); }
 });
+
+test("large notification selection uses 20-ID batches and one transient password, stopping safely on failure",async()=>{
+  const vite=await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:"custom"});
+  try{
+    const {createEduTrackSessionClient:createClient}=await vite.ssrLoadModule("/src/appwriteClient.js");
+    const ids=Array.from({length:125},(_,i)=>"n"+i);
+    let prompts=0;
+    const f=fixture(createClient,"staff",async beforeShow=>{await beforeShow?.();prompts++;return "fixture-confirmation";});
+    await f.client.restore();
+    f.setCustom((action,payload)=>{
+      if(action!=="notifications.delete")return;
+      assert.equal(payload.expectedAuthUserId,"staff");
+      if(!payload.confirmPassword)throw failure("MUTATION_PASSWORD_REQUIRED");
+      assert.equal(payload.confirmPassword,"fixture-confirmation");
+      return {deletedCount:payload.ids.length};
+    });
+    assert.deepEqual(await f.client.deleteNotifications(ids),{deletedCount:125});
+    const calls=f.calls.filter(c=>c.action==="notifications.delete");
+    assert.equal(prompts,1);
+    assert.deepEqual(calls.filter(c=>c.payload.confirmPassword).flatMap(c=>c.payload.ids),ids);
+    assert.deepEqual(calls.filter(c=>c.payload.confirmPassword).map(c=>c.payload.ids.length),[20,20,20,20,20,20,5]);
+    await f.client.deleteNotifications(["new"]);assert.equal(prompts,2);
+    let successful=0;
+    f.setCustom((action,payload)=>{
+      if(action!=="notifications.delete")return;
+      if(!payload.confirmPassword)throw failure("MUTATION_PASSWORD_REQUIRED");
+      if(successful++>0)throw new Error("batch failed");
+      return {deletedCount:payload.ids.length};
+    });
+    await assert.rejects(f.client.deleteNotifications(ids),/20 notification\(s\) confirmed deleted/);
+    assert.equal(successful,2);
+    const cancel=fixture(createClient,"staff",async()=>null);
+    await cancel.client.restore();
+    cancel.setCustom(action=>{if(action==="notifications.delete")throw failure("MUTATION_PASSWORD_REQUIRED");});
+    await assert.rejects(cancel.client.deleteNotifications(ids),{code:"MUTATION_CANCELLED"});
+    assert.equal(cancel.calls.filter(c=>c.action==="notifications.delete").length,1);
+    const switched=fixture(createClient,"staff",async()=>"fixture-confirmation");
+    await switched.client.restore();
+    switched.setCustom((action,payload)=>{
+      if(action!=="notifications.delete")return;
+      if(!payload.confirmPassword)throw failure("MUTATION_PASSWORD_REQUIRED");
+      switched.setCurrent("admin");
+      return {deletedCount:payload.ids.length};
+    });
+    await assert.rejects(switched.client.deleteNotifications(ids),/20 notification\(s\) confirmed deleted/);
+    assert.equal(switched.calls.filter(c=>c.action==="notifications.delete").length,2);
+  }finally{await vite.close();}
+});

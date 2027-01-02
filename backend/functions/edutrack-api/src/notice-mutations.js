@@ -130,12 +130,13 @@ export async function deleteNotices(ctx,caller,body){
   }
   return {deletedCount};
 }
-export async function updateNoticeSafely(ctx,caller,original,data){
+export async function updateNoticeSafely(ctx,caller,original,data,afterSave=null){
   return transaction(ctx.tablesDB,async t=>{
     const n=await owned(ctx.tablesDB,caller,original.$id,t);
     if(ownerKey(n)!==ownerKey(original)||n.$updatedAt!==original.$updatedAt)throw conflict('Notice changed; refresh and retry.');
     await assertNoticeNotDeleting(ctx.tablesDB,n,t);
-    return ctx.tablesDB.updateRow({...ref('notices',n.$id,t),data});
+    const saved=await ctx.tablesDB.updateRow({...ref('notices',n.$id,t),data});
+    if(afterSave)await afterSave(saved,t);return saved;
   });
 }
 export async function registerNoticeAttachment(ctx,caller,original,attachmentId,data,authorize){

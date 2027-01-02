@@ -4,13 +4,14 @@ import StudentAIChat from "./StudentAIChat";
 import MaterialPreview from "./MaterialPreview.jsx";
 import ComplaintBox from "./ComplaintBox.jsx";
 import { unreadCount, readVisibleNotifications } from "./notificationRead.js";
+import { MANAGED_LIST_BATCH_LIMIT, canManageListItem, visibleManagedSelection, staffNoticeInfo } from "./managedListSelection.js";
 import { canRestoreWebsiteSession, markWebsiteSignIn, clearWebsiteSignIn, websiteSessionAccount } from "./websiteSessionMarker.js";
 import useWorkspaceHistory from "./useWorkspaceHistory";
 import * as XLSX from "xlsx";
 import { useEffect, useRef, useState } from "react";
 import {
   changeEduTrackPassword,
-  execute, preparePrivateAttachments, attachPrivateFiles, downloadPrivateAttachment,
+  execute, deleteNotificationBatches, preparePrivateAttachments, attachPrivateFiles, downloadPrivateAttachment,
   loginWithId,
   logoutEduTrack,
   restoreEduTrackSession, EDU_TRACK_SESSION_CHANGED,
@@ -514,14 +515,20 @@ export function StaffListManager({
   const [mutationBusy, setMutationBusy] = useState(false);
   const materialMutation = useRef(false);
 
-  const currentSelected = selected.filter(id=>items.some(item=>item.id===id));
   const filtered = items.filter(item =>
     `${item.title} ${item.description || ""} ${item.className || ""} ${item.subject || ""}`
       .toLowerCase().includes(search.toLowerCase())
   );
 
+  const maxSelection = title === "Notices" ? MANAGED_LIST_BATCH_LIMIT : Infinity;
+  const eligibleIds = visibleManagedSelection(filtered.map(item => item.id), filtered, readOnly);
+  const currentSelected = visibleManagedSelection(selected, filtered, readOnly, maxSelection);
   function toggle(id) {
-    setSelected(old => old.includes(id) ? old.filter(x => x !== id) : [...old, id]);
+    setSelected(old => {
+      const current = visibleManagedSelection(old, filtered, readOnly, maxSelection);
+      return current.includes(id) ? current.filter(x => x !== id) :
+        visibleManagedSelection([...current, id], filtered, readOnly, maxSelection);
+    });
   }
 
   function addSelectedFiles(fileList) {
@@ -555,7 +562,8 @@ export function StaffListManager({
   }
 
   async function requestDelete(ids) {
-    if (!ids.length || materialMutation.current) return;
+    const eligible = visibleManagedSelection(ids, filtered, readOnly, maxSelection);
+    if (!eligible.length || eligible.length !== ids.length || materialMutation.current) return;
     if (!onDelete) { setDeleteTarget({ ids }); return; }
     const message = personalAction === "restore" ? `Restore ${ids.length} selected item(s) to your list?` :
       personalAction === "hide" ? `Remove ${ids.length} selected item(s) from your list only? Staff records and assignment deadlines stay unchanged.` :
@@ -576,7 +584,7 @@ export function StaffListManager({
   async function renameMaterial(event) {
     event.preventDefault();
     const nextTitle = renameTitle.trim();
-    if (!renameTarget || !nextTitle || !onRename || materialMutation.current) return;
+    if (!renameTarget || !nextTitle || !onRename || materialMutation.current || !canManageListItem(items.find(item => item.id === renameTarget.id), readOnly)) return;
     if (nextTitle === renameTarget.title) { setRenameTarget(null); return; }
     materialMutation.current = true; setMutationBusy(true);
     try {
@@ -696,23 +704,25 @@ export function StaffListManager({
       )}
 
       <div className="list-toolbar">
-        <div className="search-box"><Search size={17} /><input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search..." /></div>
+        <div className="search-box"><Search size={17} /><input value={search} onChange={e => {setSearch(e.target.value);setSelected([]);}} placeholder="Search..." /></div>
         <div className="selection-actions" style={readOnly ? { display: "none" } : undefined}>
-          <button className="secondary" onClick={() => setSelected(filtered.map(i => i.id))}>Select All</button>
+          <button className="secondary" disabled={!eligibleIds.length || mutationBusy} onClick={() => setSelected(eligibleIds.slice(0,maxSelection))}>Select All</button>
           <button className="secondary" onClick={() => setSelected([])}>Cancel</button>
           <button className="danger-button" disabled={!currentSelected.length || mutationBusy} onClick={() => requestDelete(currentSelected)}><Trash2 size={16} /> {personalAction === "restore" ? "Restore Selected" : personalAction === "hide" ? "Remove Selected" : "Delete Selected"}</button>
         </div>
+        {!readOnly && eligibleIds.length > maxSelection && <span className="muted small-text">Select up to {maxSelection} at a time ({currentSelected.length} selected).</span>}
       </div>
 
       <div className="managed-list">
         {filtered.map(item => (
           <div className="managed-item staff-managed-item" key={item.id}>
             <div className="staff-managed-leading">
-              {!readOnly && <input type="checkbox" aria-label={`Select ${item.title}`} checked={selected.includes(item.id)} onChange={() => toggle(item.id)} />}
+              {canManageListItem(item,readOnly) && <input type="checkbox" aria-label={`Select ${item.title}`} checked={currentSelected.includes(item.id)} disabled={mutationBusy || (!currentSelected.includes(item.id) && currentSelected.length >= maxSelection)} onChange={() => toggle(item.id)} />}
               <div className="managed-item-icon">{allowUpload || title === "Study Materials" ? <BookOpen /> : title === "Notifications" ? <Bell /> : <Megaphone />}</div>
             </div>
             <div className="managed-item-body staff-managed-details">
               <strong>{item.title}</strong>
+              {item.publisherRole === "admin" && <p className="muted small-text">Admin notice · Read-only{item.audienceLabel ? ` · Audience: ${item.audienceLabel}` : ""}</p>}
               <p>{item.description}</p>
               {(item.className || item.subject) && <p className="muted small-text">{item.className}{item.subject ? ` · ${item.subject}` : ""}</p>}
               <span className="muted small-text">{item.date}</span>
@@ -742,10 +752,10 @@ export function StaffListManager({
               )}
             </div>
 
-            {((onSubmitAssignment && item.canSubmit) || onRename || !readOnly) && <div className="staff-managed-controls">
+            {((onSubmitAssignment && item.canSubmit) || canManageListItem(item,readOnly)) && <div className="staff-managed-controls">
               {onSubmitAssignment && item.canSubmit && <button className="secondary" onClick={() => onSubmitAssignment(item)}>Submit work</button>}
-              {onRename && <button type="button" className="secondary" disabled={mutationBusy} onClick={() => { setRenameTarget(item); setRenameTitle(item.title); }}><Edit size={16} /> Edit Name</button>}
-              {!readOnly && <button type="button" className={personalAction === "restore" ? "secondary" : "icon-button danger-text"} aria-label={`${personalAction === "restore" ? "Restore" : personalAction === "hide" ? "Remove" : "Delete"} ${item.title}`} aria-description={personalAction === "hide" ? "Remove from My List" : undefined} disabled={mutationBusy} onClick={() => requestDelete([item.id])}>{personalAction === "restore" ? "Restore" : <Trash2 size={17} />}</button>}
+              {onRename && canManageListItem(item,readOnly) && <button type="button" className="secondary" disabled={mutationBusy} onClick={() => { setRenameTarget(item); setRenameTitle(item.title); }}><Edit size={16} /> Edit Name</button>}
+              {canManageListItem(item,readOnly) && <button type="button" className={personalAction === "restore" ? "secondary" : "icon-button danger-text"} aria-label={`${personalAction === "restore" ? "Restore" : personalAction === "hide" ? "Remove" : "Delete"} ${item.title}`} aria-description={personalAction === "hide" ? "Remove from My List" : undefined} disabled={mutationBusy} onClick={() => requestDelete([item.id])}>{personalAction === "restore" ? "Restore" : <Trash2 size={17} />}</button>}
             </div>}
           </div>
         ))}
@@ -1129,7 +1139,7 @@ function StaffWorkspace({ userId, onSignOut }) {
       setClasses(assigned);
       setLists({
         Assignments: assignmentData.assignments.map(row => mapItem(row, row.description)),
-        Notices: noticeData.notices.map(row => mapItem(row, row.content)),
+        Notices: noticeData.notices.map(row => ({...mapItem(row, row.content), ...staffNoticeInfo(row)})),
         "Study Materials": materialData.materials.map(row => mapItem(row, row.description)),
         Notifications: notificationRows.map(row => ({...mapItem(row,row.message),is_read:row.is_read}))
       });
@@ -1210,7 +1220,7 @@ function StaffWorkspace({ userId, onSignOut }) {
     "Notices": (
       <StaffListManager
         title="Notices"
-        description="Publish notices and attach media for your classes."
+        description="Read Admin notices and publish notices with attachments for your classes."
         items={lists.Notices}
         classes={classes} onPublish={publishNotice}
         onDelete={ids=>deleteStaffItems("Notices","staff.notices.delete",ids)}
@@ -1250,8 +1260,8 @@ function StaffWorkspace({ userId, onSignOut }) {
         allowAdd={false}
         onDelete={async ids => {
           try {
-            const result=await execute("notifications.delete",{ids},true);
-            if(result?.deletedCount!==ids.length) throw new Error("The server did not confirm the entire selection.");
+            const result=await deleteNotificationBatches(ids);
+            if(result?.deletedCount!==ids.length) throw new Error("The server did not confirm the entire selection. Review the refreshed inbox before retrying.");
             setLists(old=>({...old,Notifications:old.Notifications.filter(item=>!ids.includes(item.id))}));
           } catch(error) { if(error?.code!=="MUTATION_CANCELLED") refreshStaff(); throw error; }
         }}
@@ -1588,8 +1598,8 @@ function StudentWorkspace({ userId, onSignOut }) {
               personalAction={entityType && hiddenContent?(showHidden?"restore":"hide"):null}
               onDelete={active === "Notifications" ? async ids => {
                 try {
-                  const result=await execute("notifications.delete",{ids},true);
-                  if(result?.deletedCount!==ids.length) throw new Error("The server did not confirm the entire selection.");
+                  const result=await deleteNotificationBatches(ids);
+                  if(result?.deletedCount!==ids.length) throw new Error("The server did not confirm the entire selection. Review the refreshed inbox before retrying.");
                   setLists(old=>({...old,Notifications:old.Notifications.filter(item=>!ids.includes(item.id))}));
                 } catch(error){if(error?.code!=="MUTATION_CANCELLED")refreshStudent();throw error;}
               } : (entityType && hiddenContent ? changeContentVisibility : undefined)}

@@ -1,4 +1,5 @@
 import { reconcileAcademicNotifications } from './academic-notifications.js';
+import { reconcileAdminNoticeNotifications } from './admin-notice-notifications.js';
 import { createSubmissionGrant, submissionAttachmentCount } from './submission-attachment-grant.js';
 import { verifyMutationPassword } from './mutation-password.js';
 import { ID, Query } from 'node-appwrite';
@@ -347,8 +348,9 @@ export async function handleStudentNotices(ctx, caller) {
 }
 
 export async function handleUserNotificationsList(ctx, caller) {
-  if (caller.role === 'student') await reconcileAcademicNotifications(ctx, caller);
   requirePasswordChanged(caller);
+  if (caller.role === 'student') await reconcileAcademicNotifications(ctx, caller);
+  if (['student','staff'].includes(caller.role)) await reconcileAdminNoticeNotifications(ctx,caller);
   const cutoff = new Date(Date.now() - NOTIFICATION_TTL_MS).toISOString();
   const rows = await listAllRows(ctx.tablesDB, 'notifications', [
     Query.equal('user_id', caller.authUserId),

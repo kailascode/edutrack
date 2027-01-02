@@ -5,8 +5,8 @@ import 'edutrack_api.dart';
 /// password; never modifies a notice, assignment, or other user's inbox.
 Future<bool> deletePersonalNotifications(BuildContext context,List<String> ids) async {
   final selection=ids.toSet().toList();
-  if(selection.isEmpty || selection.length>100 || selection.any((id)=>id.trim().isEmpty)){
-    throw StateError('Select between 1 and 100 synced notifications.');
+  if(selection.isEmpty || selection.length>1000 || selection.any((id)=>id.trim().isEmpty)){
+    throw StateError('Select between 1 and 1000 synced notifications.');
   }
   final controller=TextEditingController();
   final route=DialogRoute<String>(context:context,builder:(ctx)=>AlertDialog(
@@ -24,8 +24,20 @@ Future<bool> deletePersonalNotifications(BuildContext context,List<String> ids) 
   final password=await Navigator.of(context).push(route);
   await route.completed;controller.dispose();
   if(password==null || !context.mounted)return false;
-  final result=await EduTrackApi.instance.request('notifications.delete',payload:{'ids':selection,'confirmPassword':password});
-  if(result['deletedCount']!=selection.length)throw StateError('The server did not confirm the entire selection.');
+  var deleted=0;
+  // Keep large inbox operations within the server's transaction/time limits.
+  // Each batch is still owner-checked and password-confirmed by the backend.
+  for(var offset=0;offset<selection.length;offset+=20){
+    if(!context.mounted) return false;
+    final batch=selection.skip(offset).take(20).toList();
+    try{
+      final result=await EduTrackApi.instance.request('notifications.delete',payload:{'ids':batch,'confirmPassword':password});
+      if(result['deletedCount']!=batch.length)throw StateError('The server did not confirm this batch.');
+      deleted+=batch.length;
+    }catch(error){
+      throw StateError('Confirmed $deleted of ${selection.length} deletions. Refresh and retry the remaining notifications. $error');
+    }
+  }
   return true;
 }
 
@@ -55,7 +67,7 @@ Future<bool> changeStudentContentVisibility(BuildContext context,String entityTy
 
 /// Read only the fetched, unread inbox records. Failed requests remain unread.
 Future<List<Map<String,dynamic>>> readVisibleNotifications(List<Map<String,dynamic>> rows) async {
-  return Future.wait(rows.map((row) async {
+  Future<Map<String,dynamic>> readOne(Map<String,dynamic> row) async {
     final id=row[r'$id'];
     if(row['is_read']!=false||id is! String||id.isEmpty)return row;
     try {
@@ -64,5 +76,10 @@ Future<List<Map<String,dynamic>>> readVisibleNotifications(List<Map<String,dynam
       if(confirmed is Map&&confirmed[r'$id']==id&&confirmed['is_read']==true)return {...row,'is_read':true};
     }catch(_){ /* Retry on next open. */ }
     return row;
-  }));
+  }
+  final result=<Map<String,dynamic>>[];
+  for(var offset=0;offset<rows.length;offset+=5){
+    result.addAll(await Future.wait(rows.skip(offset).take(5).map(readOne)));
+  }
+  return result;
 }
